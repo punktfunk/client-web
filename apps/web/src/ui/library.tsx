@@ -3,7 +3,7 @@
 // as it is typed, and arrow keys between tiles: a grid someone can only tab through one tile at a
 // time is not really a grid. The shelf's titles as last read stay up while its host reconnects.
 
-import type { LibraryEntry } from "@punktfunk/stream";
+import { type LibraryEntry, tileMeta } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { CircleX, EyeOff, Monitor, Play, Search, Server } from "lucide-react";
 import { motion } from "motion/react";
@@ -188,10 +188,11 @@ function DesktopTile({ host, onPlay }: { host: HostCard; onPlay: () => void }): 
 }
 
 /**
- * The posters. A list rather than an ARIA grid: a grid owes its cells rows, and a wrapping CSS
- * grid has no row to name. The arrow keys still walk it — across, and up and down by however
- * many columns the layout resolved to, read back from the grid itself so a gap or a stray pixel
- * cannot put Down on the wrong tile.
+ * The posters. A phone takes three across, 100 px columns with a 12 px gap; a wider page keeps
+ * its 8.5 rem columns. A list rather than an ARIA grid: a grid owes its cells rows, and a
+ * wrapping CSS grid has no row to name. The arrow keys still walk it — across, and up and down
+ * by however many columns the layout resolved to, read back from the grid itself so a gap or a
+ * stray pixel cannot put Down on the wrong tile.
  */
 function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: LibraryScreen; actions: Actions }): JSX.Element {
   const grid = useRef<HTMLUListElement>(null);
@@ -213,7 +214,7 @@ function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: L
       role="list"
       aria-label={m.lib_title()}
       {...staggerProps(TILE_GAP)}
-      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-x-5 gap-y-6 p-0"
+      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(100px,1fr))] gap-3 p-0 sm:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] sm:gap-x-5 sm:gap-y-6"
       onKeyDown={onKey}
     >
       {entries.map((entry) => (
@@ -231,9 +232,11 @@ function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: L
   );
 }
 
-/** A poster: 2:3 art, the title under it. Until its cover arrives the title stands in the frame;
- *  the cover then fades in over it rather than popping. `hide` names the profile the shelf plays
- *  as when this device may hide titles for it: the tile then offers that, in its corner. */
+/** A poster: 2:3 art carrying the title's state only, then two lines that are always filled: the
+ *  title, cut to one line and whole in its tooltip, and where it is from (`tileMeta`). Until its
+ *  cover arrives the title stands in the frame; the cover then fades in over it rather than
+ *  popping. `hide` names the profile the shelf plays as when this device may hide titles for it:
+ *  the tile then offers that, in its corner. */
 function Tile({
   entry,
   art,
@@ -298,8 +301,11 @@ function Tile({
           )}
           {running && <Badge variant="success" className="absolute top-2 right-2 shadow-sm">{m.lib_badge_running()}</Badge>}
         </span>
-        <span className="line-clamp-2 text-xs text-muted-foreground group-hover:text-foreground" title={entry.title}>
-          {entry.title}
+        <span className="flex flex-col gap-0.5 text-xs">
+          <span className="truncate font-medium" title={entry.title}>
+            {entry.title}
+          </span>
+          <span className="truncate text-muted-foreground">{tileMeta(entry)}</span>
         </span>
       </button>
     </motion.li>

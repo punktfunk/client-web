@@ -1,7 +1,7 @@
 // Which host screen this device streams, and how: the host's `GET /display/targets` answer and
 // the Screen section drawn from it. The TypeScript twin of `pf_client_core::display_targets`'s
-// rows and note; `screen-rows-vectors.json` pins both. The pick is the device's own row on the
-// host, so nothing here stores it.
+// rows, note and card line; `screen-rows-vectors.json` pins all three. The pick is the device's
+// own row on the host, so nothing here stores it.
 
 import { words } from "./words.ts";
 
@@ -129,4 +129,17 @@ export function screenRows(t: ScreenTargets): ScreenRow[] {
     rows = rows.filter((r) => r.checked).map(({ header: _, ...r }) => ({ ...r, pickable: false }));
   }
   return rows.map(({ pick, ...r }) => (r.checked || !r.pickable || !pick ? r : { ...r, pick }));
+}
+
+/** The host card's line after its status: "Streams LG TV" for a monitor, the role's name for a
+ *  main or second screen. `undefined` for the only screen and an older host's own screen: the
+ *  default is silent. */
+export function screenCard(t: ScreenTargets): string | undefined {
+  const current = t.yours ?? t.host_default ?? "own";
+  if (current !== "own") {
+    const row = t.targets?.find((x) => x.id === current.monitor);
+    return words.screen_streams({ screen: row ? targetRow(row, current).label : current.monitor });
+  }
+  const role = roleOf(t.role)?.current;
+  return role && role !== "only" ? ROLE_WORDS[role].label() : undefined;
 }

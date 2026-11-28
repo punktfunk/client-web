@@ -2,7 +2,7 @@
 // punktfunk client; its library, its name and its link are in the card's menu. A new host is
 // added from a sheet, or from the page itself while there is none.
 
-import { type ScreenPick, type ScreenTargets, screenNote, screenRows } from "@punktfunk/stream";
+import { type ScreenPick, type ScreenTargets, screenCard, screenNote, screenRows } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { LibraryBig, Link2, Monitor, MoreHorizontal, Pencil, Play, Plus, Power, Trash2, UserRound } from "lucide-react";
 import { motion } from "motion/react";
@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { m } from "../paraglide/messages.js";
 import { Body, PageHead } from "./frame.tsx";
-import { bare, ErrorLine, labelOf, status } from "./pieces.tsx";
+import { bare, ErrorLine, labelOf, status, tileOf } from "./pieces.tsx";
 import type { Actions, HostCard, Screen } from "./types.ts";
 
 type HomeScreen = Extract<Screen, { kind: "home" }>;
@@ -102,16 +102,33 @@ function AddHostForm({ screen, actions }: { screen: HomeScreen; actions: Actions
   );
 }
 
+/** The tile's corners, and the card's: the tile's plus the card's 16 px padding (`p-4`), so the
+ *  two curves run parallel. */
+const TILE_RADIUS = 10;
+const CARD_RADIUS = TILE_RADIUS + 16;
+
+/** The tile's fill and ink for what `tileOf` says. */
+const TILE = {
+  lit: "bg-linear-to-br from-brand to-brand-light/80 text-white shadow-[0_4px_16px_var(--pf-glow)]",
+  asleep: "bg-foreground/10 text-muted-foreground",
+  outline: "bg-primary/10 text-primary ring-1 ring-primary/30",
+} as const;
+
 /**
- * One host. The item is a pass-through group, so the card and the menu button beside it take
- * one slot in the cascade and arrive together; `grid` with `w-full` on the card, so the card
- * is the cell's width whatever it would rather be.
+ * One host in two lines: its name, then its status with the screen it streams after a dot. The
+ * tile says whether the host answers, and the text never stands taller than the tile, so the
+ * tile's inset is the same on three sides. The item is a pass-through group, so the card and its
+ * menu button arrive together in the cascade; `grid` with `w-full` makes the card the cell's
+ * width. The menu button is a pointer's size under a mouse and a finger's on touch.
  */
 function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.Element {
   const [editing, setEditing] = useState(false);
   const state = status(host);
   const label = labelOf(host);
   const paired = !!host.fingerprint;
+  const tile = tileOf(host);
+  const screen = host.screens && screenCard(host.screens);
+  const line = screen ? `${state.text} · ${screen}` : state.text;
   // An asleep host the page's server can wake wakes on a click; it streams once it answers.
   const asleep = !!host.wake && host.reach === "unreachable";
   if (editing) {
@@ -141,40 +158,38 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
   }
   return (
     <motion.li variants={GROUP} className="relative grid min-w-0">
-      <Card asChild interactive className="w-full min-w-0 items-stretch gap-3 p-4 text-left">
+      <Card
+        asChild
+        interactive
+        className="w-full min-w-0 items-stretch p-4 text-left hover:ring-accent/70"
+        style={{ borderRadius: CARD_RADIUS }}
+      >
         <button
           type="button"
           disabled={host.waking}
           onClick={() => (asleep ? actions.wake(host.origin) : actions.streamDesktop(host.origin))}
-          aria-label={`${asleep ? m.browser_hostcard_wake_a11y({ host: label }) : m.browser_hostcard_stream_a11y({ host: label })}, ${state.text}`}
-          title={bare(host.origin)}
+          aria-label={`${asleep ? m.browser_hostcard_wake_a11y({ host: label }) : m.browser_hostcard_stream_a11y({ host: label })}, ${line}`}
+          title={host.plane ?? bare(host.origin)}
         >
-          <span className="flex min-w-0 items-center gap-3 pr-9">
-            <span
-              className={cn(
-                "grid size-11 shrink-0 place-items-center rounded-[10px]",
-                paired
-                  ? "bg-linear-to-br from-brand to-brand-light/80 text-white shadow-[0_4px_16px_var(--pf-glow)]"
-                  : "bg-primary/10 text-primary ring-1 ring-primary/30",
-                host.reach === "unreachable" && "opacity-55",
-              )}
-            >
+          <span className="flex min-w-0 items-center gap-3 pr-9 pointer-coarse:pr-11">
+            <span className={cn("grid size-11 shrink-0 place-items-center", TILE[tile])} style={{ borderRadius: TILE_RADIUS }}>
               <Monitor className="size-5" aria-hidden="true" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-semibold">{label}</span>
-              <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span className={cn("size-2 shrink-0 rounded-full", state.dot)} aria-hidden="true" />
-                <span className="truncate">{state.text}</span>
-              </span>
+              <span className={cn("block truncate font-semibold", tile === "asleep" && "text-muted-foreground")}>{label}</span>
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground">{line}</span>
             </span>
           </span>
-          <span className="block min-w-0 truncate font-mono text-xs text-muted-foreground/70">{host.plane ?? bare(host.origin)}</span>
         </button>
       </Card>
       <Menu>
         <MenuTrigger asChild>
-          <Button size="icon" variant="ghost" className="absolute top-3 right-3 size-8" aria-label={m.browser_hostcard_more_a11y({ host: label })}>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="absolute top-1/2 right-3 size-8 -translate-y-1/2 pointer-coarse:right-2 pointer-coarse:size-11"
+            aria-label={m.browser_hostcard_more_a11y({ host: label })}
+          >
             <MoreHorizontal className="size-4" />
           </Button>
         </MenuTrigger>
