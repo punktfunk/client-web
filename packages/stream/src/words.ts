@@ -29,6 +29,9 @@ export interface Words {
   lib_shown_done(p: { title: string; name: string }): string;
   lib_hide_failed(p: { title: string; why: string }): string;
   lib_show_failed(p: { title: string; why: string }): string;
+  lib_launcher(): string;
+  lib_store_custom(): string;
+  lib_store_other(): string;
   profile_wake_refused(): string;
   reject_seat_unavailable(): string;
   profile_in_use_by(p: { device: string }): string;
@@ -67,6 +70,7 @@ export interface Words {
   browser_codec_fallback(p: { from: string; to: string }): string;
   browser_codec_fallback_pinned(p: { from: string; to: string }): string;
   screen_own(): string;
+  screen_streams(p: { screen: string }): string;
   screen_in_use(p: { device: string }): string;
   screen_off(): string;
   screen_locked_hint(): string;

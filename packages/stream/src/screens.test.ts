@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { screenNote, screenRows, type ScreenTargets } from "./screens.ts";
+import { screenCard, screenNote, screenRows, type ScreenTargets } from "./screens.ts";
 import { english, useEnglish } from "./words.testing.ts";
 
 useEnglish();
@@ -16,6 +16,7 @@ interface Case {
   targets: ScreenTargets;
   rows: Array<Record<string, unknown> & { label: Text; hint: Text; header: Text; reason: Text; put: unknown }>;
   note: Text;
+  card: Text;
 }
 const { cases } = JSON.parse(readFileSync(new URL("./screen-rows-vectors.json", import.meta.url), "utf8")) as { cases: Case[] };
 
@@ -57,5 +58,6 @@ test("every shared case", () => {
     }));
     assert.deepEqual(got, want, c.name);
     assert.equal(screenNote(c.targets), text(c.note), c.name);
+    assert.equal(screenCard(c.targets), text(c.card), c.name);
   }
 });

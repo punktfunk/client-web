@@ -78,6 +78,13 @@ export function ago(at?: number): string {
   return new Date(at).toLocaleDateString();
 }
 
+/** A host card's tile, as `pf_client_core::host_status::Status::tile` has it: lit for a paired
+ *  host that answers, grey for one that doesn't or hasn't yet, else an outline until it pairs. */
+export function tileOf(h: HostCard): "lit" | "asleep" | "outline" {
+  if (h.waking || h.reach === undefined || h.reach === "unreachable") return "asleep";
+  return h.fingerprint ? "lit" : "outline";
+}
+
 /** A host's state as a dot colour and a word. Reachability and pairing are separate facts and
  *  the card shows whichever is the one standing in the way. */
 export function status(h: HostCard): { variant: BadgeVariant; text: string; dot: string } {

@@ -29,7 +29,11 @@ const TITLES = [
   "Factorio", "Slay the Spire", "Tunic", "Inscryption", "Cocoon", "Pentiment",
 ];
 
-const entries = TITLES.map((t, i) => entry(`steam:${100 + i}`, t));
+const entries = [
+  ...TITLES.map((t, i) => entry(`steam:${100 + i}`, t)),
+  { ...entry("custom:mkwii", "Mario Kart Wii"), store: "custom", platform: "Wii" },
+  { ...entry("steam:bigpicture", "Steam Big Picture"), role: "launcher" },
+] as LibraryEntry[];
 const art = new Map(entries.map((e, i) => [e.id, cover(i * 31)] as const));
 
 const stats = {
@@ -47,7 +51,14 @@ const stats = {
 };
 
 const hosts: HostCard[] = [
-  { origin: "https://192.168.1.25:47990", name: "living-room-pc", fingerprint: "ab", seen: Date.now() - 4 * 60_000, reach: "ok" },
+  {
+    origin: "https://192.168.1.25:47990",
+    name: "living-room-pc",
+    fingerprint: "ab",
+    seen: Date.now() - 4 * 60_000,
+    reach: "ok",
+    screens: { yours: { monitor: "HDMI-A-1" }, targets: [{ id: "own", label: "Own screen" }, { id: "HDMI-A-1", label: "LG TV" }] },
+  },
   { origin: "https://192.168.1.31:47990", name: "deck", fingerprint: "cd", seen: Date.now() - 26 * 3600_000, reach: "unreachable", wake: "wake/deck" },
   { origin: "https://192.168.1.44:47990", name: "studio", seen: Date.now() - 3 * 60_000, reach: "ok" },
   { origin: "https://10.0.0.9:47990", seen: Date.now() - 9 * 24 * 3600_000, reach: "blocked" },
