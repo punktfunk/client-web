@@ -40,6 +40,7 @@ import {
   type Reach,
   reach,
   reachTarget,
+  refetcher,
   type ScreenPick,
   type ScreenTargets,
   SEAT_POLL_MS,
@@ -55,6 +56,7 @@ import {
   VersionSkew,
   wakeFailed,
   wakingLine,
+  watchLibrary,
 } from "@punktfunk/stream";
 import { type Configured, readConfig, type ServerConfig } from "./config.ts";
 import { m } from "./paraglide/messages.js";
@@ -97,6 +99,15 @@ const FLOWS = new Set<EngineState["kind"]>([
 
 type Ready = Extract<EngineState, { kind: "ready" }>;
 
+/** The shelf's library watch: its host, the pick it reads as, the last seq heard, and its stop
+ *  while it runs. Paused (`stop` unset) while the engine is anywhere but that host's `ready`. */
+interface Watch {
+  origin: string;
+  asked: string | undefined;
+  seq: number;
+  stop: AbortController | null;
+}
+
 class App {
   private screen: Screen = { kind: "home", hosts: [], adding: true };
   /** The sidebar's tab. Settings is `settingsOpen` instead: it also opens over a live stream. */
@@ -124,6 +135,8 @@ class App {
   /** The profile id the titles were last asked as; unset is the box's. A pick that moved since
    *  is read again. */
   private libraryAsked: string | undefined;
+  /** Unset when the shelf's host has no change route, or refused it. */
+  private watch: Watch | null = null;
   /** The profile the shelf was read as, when this device may hide titles for it. */
   private hideFor: { id: string; name: string } | null = null;
   /** What that profile hides, while its sheet is open. Read on opening, never kept. */
@@ -321,6 +334,7 @@ class App {
     // ended short of it drops the Switch profile it was for.
     if (this.gate && (s.kind !== "ready" || s.origin !== this.gate.origin)) this.gate = null;
     if (s.kind === "idle" || s.kind === "error" || s.kind === "unreachable") this.switchOnReady = null;
+    if (this.watch && (s.kind !== "ready" || s.origin !== this.watch.origin)) this.pauseWatch();
     if (s.kind !== "streaming") {
       this.menuOpen = false;
       this.streamGame = null;
@@ -447,6 +461,8 @@ class App {
           void this.openLibrary(s);
         }
         this.watchRunning(s);
+        // A load under way starts its own watch from its own seq.
+        if (!this.libraryLoading) this.resumeWatch(s);
         return this.showLibrary();
       }
       case "starting":
@@ -849,6 +865,7 @@ class App {
       this.hidAt.clear();
       this.libraryError = undefined;
       this.libraryAt = Date.now();
+      this.startWatch(s, catalog.seq);
     } catch (e) {
       if (this.libraryFor !== s.origin) return;
       // A failure keeps no clock: opening the host again asks again.
@@ -869,6 +886,54 @@ class App {
     this.redrawLibrary();
     // Art after the grid, per entry: the grid should appear before its covers do.
     for (const entry of this.entries) this.readArt(s.host, s.origin, entry);
+  }
+
+  /** Watch the shelf from `seq`, the first page's of the load that just landed, in place of any
+   *  watch before it. A host that sent no seq has no change route. */
+  private startWatch(s: Ready, seq: number | undefined): void {
+    this.watch?.stop?.abort();
+    this.watch = seq === undefined ? null : { origin: s.origin, asked: this.libraryAsked, seq, stop: null };
+    this.resumeWatch(s);
+  }
+
+  /** Run the paused watch again, from the last seq it heard, if it is for this host and pick. */
+  private resumeWatch(s: Ready): void {
+    const w = this.watch;
+    if (!w || w.stop || w.origin !== s.origin || w.asked !== this.libraryAsked) return;
+    const stop = (w.stop = new AbortController());
+    const host = s.host;
+    const io = {
+      open: (since: number, signal: AbortSignal) => host.changes(since, signal),
+      changed: refetcher(() => this.refreshLibrary(host, w), stop.signal),
+      seen: (seq: number) => void (w.seq = seq),
+    };
+    // It returns unaborted only when the host refused the route: this shelf has no watch.
+    void watchLibrary(io, w.seq, stop.signal).then(() => {
+      if (!stop.signal.aborted && this.watch === w) this.watch = null;
+    });
+  }
+
+  private pauseWatch(): void {
+    this.watch?.stop?.abort();
+    if (this.watch) this.watch.stop = null;
+  }
+
+  /** The shelf read again for a change the watch heard: no loading state, covers kept, and an
+   *  empty answer keeps the titles shown. Throws when the read fails, so it is tried again. */
+  private async refreshLibrary(host: Host, w: Watch): Promise<void> {
+    const catalog = await host.library(w.asked);
+    if (this.watch !== w || this.libraryFor !== w.origin || this.libraryLoading) return;
+    if (catalog.entries.length === 0) return;
+    this.entries = [...catalog.entries];
+    // The pick's profile is gone and the answer is the box's: nothing to hide for.
+    if (catalog.as !== w.asked) {
+      this.hideFor = null;
+      this.hidden = null;
+    }
+    this.libraryError = undefined;
+    this.libraryAt = Date.now();
+    this.redrawLibrary();
+    for (const entry of this.entries) this.readArt(host, w.origin, entry);
   }
 
   /** Read `entry`'s cover for the shelf of `origin`, unless it is there already. */
@@ -1145,6 +1210,8 @@ class App {
 
   private clearLibrary(): void {
     this.stopPolling();
+    this.watch?.stop?.abort();
+    this.watch = null;
     this.tools = null;
     this.libraryFor = null;
     this.libraryLoading = false;

@@ -23,7 +23,7 @@ import { Effect } from "effect";
 import { SchemaError } from "effect/Schema";
 import { type GameEnd, gameEndOf } from "./game-end.ts";
 import { fetchHidden, type HideOutcome, hideOutcome, hideRequest } from "./hide.ts";
-import { PAGE_LIMIT, walkPages } from "./pages.ts";
+import { PAGE_LIMIT, walkPagesWithSeq } from "./pages.ts";
 import { renewPass, serverFetch, TooMany } from "./pass.ts";
 import type { ScreenPick, ScreenTargets } from "./screens.ts";
 import { hostWord, words } from "./words.ts";
@@ -35,10 +35,12 @@ export type HostStatus = api.RuntimeStatus;
 export type HostAction = api.ActionInfo;
 export type ListedProfile = api.ProfilePublic;
 
-/** A catalog, and the profile it was fetched as; unset is the box's. */
+/** A catalog, the profile it was fetched as (unset: the box's), and where a library watch
+ *  starts (unset: the host has no change route, or answered the whole list). */
 export interface Catalog {
   readonly entries: ReadonlyArray<LibraryEntry>;
   readonly as?: string;
+  readonly seq?: number;
 }
 
 /** The host speaks a wire shape this page does not: one side is newer than the other. */
@@ -95,27 +97,38 @@ export class Host {
    * The catalog as profile `as` plays it, else the box's, walked a page at a time. A host older
    * than the paged route refuses it, so the whole list is asked for instead. A profile the host
    * no longer holds (404 `profile_unknown`) is asked once more as the box, and that answer
-   * stands, as the box's.
+   * stands, as the box's. The seq is the first page's `event_seq` in the walk that stood.
    */
   async library(as?: string): Promise<Catalog> {
-    const walk = async (profile: string | undefined): Promise<ReadonlyArray<LibraryEntry>> => {
+    const walk = async (profile: string | undefined): Promise<{ items: ReadonlyArray<LibraryEntry>; seq?: number }> => {
       const who = profile ? { as: profile } : {};
       try {
-        return await walkPages((cursor) =>
+        return await walkPagesWithSeq((cursor) =>
           this.run("library", (c) => c.getLibraryPage({ params: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}), ...who } })),
         );
       } catch (e) {
         if (profileGone(e) || ![401, 403, 404].includes(statusOf(e) ?? 0)) throw e;
-        return this.run("library", (c) => c.getLibrary(profile ? { params: who } : undefined));
+        return { items: await this.run("library", (c) => c.getLibrary(profile ? { params: who } : undefined)) };
       }
     };
-    if (!as) return { entries: await walk(undefined) };
+    const catalog = (walked: { items: ReadonlyArray<LibraryEntry>; seq?: number }, as?: string): Catalog => ({
+      entries: walked.items,
+      ...(as ? { as } : {}),
+      ...(walked.seq === undefined ? {} : { seq: walked.seq }),
+    });
+    if (!as) return catalog(await walk(undefined));
     try {
-      return { entries: await walk(as), as };
+      return catalog(await walk(as), as);
     } catch (e) {
       if (!profileGone(e)) throw e;
-      return { entries: await walk(undefined) };
+      return catalog(await walk(undefined));
     }
+  }
+
+  /** The host's library changes from `since` (`GET /api/v1/library/changes`), held open as
+   *  server-sent events until `signal` aborts. The route is not in the generated client. */
+  changes(since: number, signal: AbortSignal): Promise<Response> {
+    return this.send("GET", `/api/v1/library/changes?since=${since}`, undefined, undefined, signal);
   }
 
   /** What profile `as` hides, its person asking. Fetched when asked for, never kept. */
@@ -246,7 +259,13 @@ export class Host {
     if (!res.ok) throw new Error(await refusal(res, words.error_mgmt_refused({ code: res.status })));
   }
 
-  private async send(method: string, path: string, body?: string, type = "text/plain; charset=utf-8"): Promise<Response> {
+  private async send(
+    method: string,
+    path: string,
+    body?: string,
+    type = "text/plain; charset=utf-8",
+    signal?: AbortSignal,
+  ): Promise<Response> {
     // Unbound: `window.fetch` called as a method of anything but `window` throws "Illegal invocation".
     const fetch = this.conn.fetch;
     return fetch(`${this.origin}${path}`, {
@@ -257,6 +276,7 @@ export class Host {
         ...(body === undefined ? {} : { "content-type": type }),
       },
       ...(body === undefined ? {} : { body }),
+      ...(signal ? { signal } : {}),
     });
   }
 

@@ -149,6 +149,8 @@ export class ConsoleUi implements Ui {
   /** The shelf the console was last handed, and which covers it already has. */
   private shelf: string | null = null;
   private gamesSent = "";
+  /** The titles last pushed. A refresh replaces the list, and the same count can hold others. */
+  private entriesSent: readonly LibraryEntry[] = [];
   private artSent = new Set<string>();
   /** A step the console asked for that waits on the engine: a PIN for a pairing it must dial
    *  first, a request for access, a title to start once the host is ready. */
@@ -776,8 +778,9 @@ export class ConsoleUi implements Ui {
       return;
     }
     const sig = `${s.entries.length}:${s.running ?? ""}:${s.error ?? ""}:${s.busy ? 1 : 0}`;
-    if (sig !== this.gamesSent) {
+    if (sig !== this.gamesSent || (s.entries.length > 0 && s.entries !== this.entriesSent)) {
       this.gamesSent = sig;
+      this.entriesSent = s.entries;
       if (s.error) {
         this.pushLibrary(CONSOLE_PUSH.LIBRARY_PHASE, "phase", {
           Error: { title: m.lib_load_failed(), body: s.error, can_retry: true },

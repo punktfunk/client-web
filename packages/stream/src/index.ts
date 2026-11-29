@@ -24,6 +24,7 @@ export type { AudioSnapshot, AudioState } from "./audio.ts";
 export { type Catalog, Host, type HostAction, type HostInfo, type HostStatus, type LibraryEntry, type ListedProfile, statusOf, VersionSkew } from "./host.ts";
 export { passwordProblem, pinDigits, type UnlockForm, unlockForm, type UnlockNeed, unlockNeed } from "./unlock.ts";
 export { hideNotice, hideOffer, type HideOutcome } from "./hide.ts";
+export { refetcher, watchLibrary, type WatchIo } from "./library-watch.ts";
 export {
   initials,
   pickerDecision,

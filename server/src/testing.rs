@@ -105,6 +105,15 @@ pub async fn upstream_publishing(plane: Plane, publish: (u16, [u8; 32])) -> Up {
             axum::routing::get(|| async { axum::response::Redirect::to("/secret") }),
         )
         .route("/secret", axum::routing::get(|| async { "secret" }))
+        // A watch that never hears a change: the head, then a body that never ends.
+        .route(
+            "/api/v1/library/changes",
+            axum::routing::get(|| async {
+                let silent =
+                    futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
+                axum::body::Body::from_stream(silent)
+            }),
+        )
         .route(
             "/api/v1/status",
             axum::routing::get(|h: axum::http::HeaderMap| async move {
