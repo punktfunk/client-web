@@ -559,6 +559,9 @@ pub unsafe extern "C" fn pf_session_hello(
             view: None,
             // No presets here, so no host screen to wish for: the device's pick decides.
             screen_wish: None,
+            // A page knows neither the panel's size nor, for sure, the OS under the browser.
+            display_mm: None,
+            platform: None,
         });
         c.pending = 0;
         c.fps = fps;
