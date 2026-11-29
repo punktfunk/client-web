@@ -1,5 +1,5 @@
 // Which library this page asks a host for. `library-profile-vectors.json` is punktfunk's
-// `clients/shared/library-profile-vectors.json` at 7ff5eeeedcd8c3fad7be45ab57ca7023dced9259,
+// `clients/shared/library-profile-vectors.json` at c82f6fbcc017cca6e6aa8aa7f00944c797518e53,
 // copied verbatim; the Rust, Swift and Kotlin twins replay the same file. Replayed through the
 // real `Host`, so the paths are the ones the generated client asks.
 
@@ -19,7 +19,7 @@ interface Case {
   name: string;
   pick: string | null;
   host: Record<string, { status: number; body: unknown }>;
-  expect: { asked: string[]; as: string | null; ids: string[] | null };
+  expect: { asked: string[]; as: string | null; ids: string[] | null; event_seq?: number | null };
 }
 const { cases } = JSON.parse(readFileSync(new URL("./library-profile-vectors.json", import.meta.url), "utf8")) as { cases: Case[] };
 
@@ -54,6 +54,7 @@ test("the library is asked for as the saved pick, per the shared vectors", async
     assert.deepEqual(asked, c.expect.asked, `${c.name}: asked`);
     assert.deepEqual(got ? got.entries.map((e) => e.id) : null, c.expect.ids, `${c.name}: ids`);
     if (got) assert.equal(got.as ?? null, c.expect.as, `${c.name}: as`);
+    if (got) assert.equal(got.seq ?? null, c.expect.event_seq ?? null, `${c.name}: event_seq`);
   }
 });
 

@@ -25,13 +25,19 @@ type Seen = Arc<Mutex<Option<[u8; 32]>>>;
 /// Requests in flight to one host. A host drops connections past 32 per IP, and over HTTP/1.1
 /// each request is a connection; 16 leaves room for the other clients on this machine.
 const IN_FLIGHT: usize = 16;
+/// Library watches held open to one host, beside [`IN_FLIGHT`]: 16 + 8 stays under the host's
+/// 32 connections per IP.
+const WATCHES: usize = 8;
+/// The one relayed route that answers for as long as the page listens.
+const LIBRARY_CHANGES: &str = "/api/v1/library/changes";
 
 /// One kept client per host and pin. HTTP/2 to a host that offers it puts every request on one
-/// connection; `gate` holds an HTTP/1.1 host under its ceiling.
+/// connection; `gate` holds an HTTP/1.1 host under its ceiling, and `watches` the held streams.
 struct Upstream {
     client: reqwest::Client,
     seen: Seen,
     gate: Arc<Semaphore>,
+    watches: Arc<Semaphore>,
 }
 
 type UpstreamKey = (String, u16, Option<[u8; 32]>);
@@ -57,6 +63,7 @@ fn upstream(addr: &str, port: u16, pin: Option<[u8; 32]>) -> anyhow::Result<Arc<
         client: client(pin, seen.clone())?,
         seen,
         gate: Arc::new(Semaphore::new(IN_FLIGHT)),
+        watches: Arc::new(Semaphore::new(WATCHES)),
     });
     all.insert(key, (up.clone(), Instant::now()));
     Ok(up)
@@ -352,12 +359,18 @@ async fn relay(
         Ok(up) => up,
         Err(e) => return gateway(addr, "the proxy client did not build", &format!("{e:#}")),
     };
-    let slot = up
-        .gate
-        .clone()
-        .acquire_owned()
-        .await
-        .expect("the gate is never closed");
+    // A watch holds its slot until the page stops listening, so it takes none of the requests'.
+    let slot = if url.path() == LIBRARY_CHANGES {
+        match up.watches.clone().try_acquire_owned() {
+            Ok(slot) => slot,
+            Err(_) => {
+                let why = "every library watch this server holds to the host is open";
+                return api_error(StatusCode::SERVICE_UNAVAILABLE, why);
+            }
+        }
+    } else {
+        (up.gate.clone().acquire_owned().await).expect("the gate is never closed")
+    };
     let mut sent = only(&parts.headers, &UP);
     let visitor = parts.extensions.get::<Visitor>();
     let named = visitor.map_or_else(|| CLIENT_ADDR_UNKNOWN.into(), Visitor::header);
@@ -576,6 +589,36 @@ mod tests {
         drop(closed);
         let silent = hosts("silent", desk(gone, None), Machine::REAL);
         assert_eq!(get(&silent, health).await.0, StatusCode::GATEWAY_TIMEOUT);
+    }
+
+    /// A held watch takes a watch slot and none of the requests': a full set refuses the next
+    /// watch at once, and a watch the page drops frees its slot.
+    #[tokio::test]
+    async fn held_watches_leave_the_request_slots_alone() {
+        punktfunk_core::tls::install_default_provider();
+        let up = upstream(Plane::Off).await;
+        let hosts = hosts("watches", desk(up.port, Some(up.fp)), TEST);
+        let app = crate::router(hosts.clone(), std::env::temp_dir(), Default::default());
+        let watch = || {
+            let req = Request::get("/h/desk/api/v1/library/changes?since=0")
+                .header("authorization", "Bearer x")
+                .header("pf-host", crate::hosts::hex(&up.fp));
+            app.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        let mut held = Vec::new();
+        for _ in 0..super::WATCHES {
+            let res = watch().await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            held.push(res);
+        }
+        let kept = super::upstream("127.0.0.1", up.port, Some(up.fp)).unwrap();
+        assert_eq!(kept.gate.available_permits(), super::IN_FLIGHT);
+        assert_eq!(
+            watch().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        drop(held.pop());
+        assert_eq!(watch().await.unwrap().status(), StatusCode::OK);
     }
 
     #[tokio::test]

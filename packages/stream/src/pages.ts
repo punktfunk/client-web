@@ -10,6 +10,8 @@ const MAX_PAGES = 500;
 export interface Page<T> {
   readonly items: ReadonlyArray<T>;
   readonly next_cursor?: string | null;
+  /** Where a library watch starts. Absent from a host with no change route. */
+  readonly event_seq?: number;
 }
 
 /**
@@ -17,15 +19,25 @@ export interface Page<T> {
  * failing fails the walk: half a catalog is not one.
  */
 export async function walkPages<T>(get: (cursor: string | undefined) => Promise<Page<T>>): Promise<T[]> {
-  const out: T[] = [];
+  return (await walkPagesWithSeq(get)).items;
+}
+
+/** `walkPages`, with the first page's `event_seq`: the oldest of the walk, so a library watch
+ *  from it misses no change made while later pages were read. */
+export async function walkPagesWithSeq<T>(
+  get: (cursor: string | undefined) => Promise<Page<T>>,
+): Promise<{ items: T[]; seq?: number }> {
+  const items: T[] = [];
+  let seq: number | undefined;
   let cursor: string | undefined;
   for (let i = 0; i < MAX_PAGES; i++) {
     const page = await get(cursor);
-    out.push(...page.items);
+    if (i === 0 && typeof page.event_seq === "number") seq = page.event_seq;
+    items.push(...page.items);
     const next = page.next_cursor;
     // A cursor that does not move would ask for the same page forever.
     if (!next || next === cursor) break;
     cursor = next;
   }
-  return out;
+  return seq === undefined ? { items } : { items, seq };
 }
