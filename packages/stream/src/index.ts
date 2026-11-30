@@ -60,6 +60,6 @@ export { deviceName, exitApp, packaged, remoteKey, tizen, tizenInfo } from "./pl
 export { tunnelFetch, type TunnelFetch } from "./tunnel.ts";
 export { onPass, serverFetch } from "./pass.ts";
 export { type HostWords, setWords, type Words } from "./words.ts";
-export { padButtons, shortcutKey, tvBack } from "./input.ts";
+export { padButtons, padKind, shortcutKey, tvBack } from "./input.ts";
 export { type LinkError, linkFor, type PageLink, parseLink } from "./links.ts";
 export type { VideoPlane, UploadStats } from "./video-surface.ts";
