@@ -30,6 +30,7 @@ import {
   type LibraryEntry,
   NO_REQ,
   packaged,
+  padKind,
   pageLog,
   remoteKey,
   type ProfilePick,
@@ -202,6 +203,8 @@ export class ConsoleUi implements Ui {
    *  sweep began: one settled sweep per rest, where a rest is quiet on all three. */
   private artAt = 0;
   private inputAt = 0;
+  /** The pad the legends name, by `Gamepad.id`: the last to press, else the first connected. */
+  private legendPad: string | null = null;
   private settledAt = -1;
   /** Covers the browser has decoded, waiting to go over a few a frame, with the shelf each is
    *  for; and the decodes still to run, a few at once. */
@@ -624,11 +627,17 @@ export class ConsoleUi implements Ui {
     let buttons = 0;
     let lx = 0;
     let ly = 0;
+    const ids: string[] = [];
+    let pressed: string | null = null;
     for (const g of navigator.getGamepads()) {
       if (!g || g.mapping !== "standard") continue;
+      ids.push(g.id);
+      let own = 0;
       PAD_BITS.forEach((b, bit) => {
-        if (g.buttons[b]?.pressed) buttons |= 1 << bit;
+        if (g.buttons[b]?.pressed) own |= 1 << bit;
       });
+      if (own) pressed = g.id;
+      buttons |= own;
       const x = g.axes[0] ?? 0;
       const y = g.axes[1] ?? 0;
       if (Math.hypot(x, y) > Math.hypot(lx, ly) / 32767) {
@@ -637,7 +646,16 @@ export class ConsoleUi implements Ui {
       }
     }
     if (buttons || lx || ly) this.inputAt = performance.now();
+    const kept = this.legendPad !== null && ids.includes(this.legendPad) ? this.legendPad : null;
+    this.legend(pressed ?? kept ?? ids[0] ?? null);
     this.engine.console.pad(buttons, lx, ly);
+  }
+
+  /** Legends in the pad's own family: a Switch pad's B sits where an Xbox pad's A does. */
+  private legend(id: string | null): void {
+    if (id === this.legendPad) return;
+    this.legendPad = id;
+    this.engine.console.push(CONSOLE_PUSH.PADS, id === null ? {} : { pref: padKind(id) });
   }
 
   // --- the model in ---------------------------------------------------------------------------
