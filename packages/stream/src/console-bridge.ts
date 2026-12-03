@@ -32,6 +32,9 @@ export const CONSOLE_PUSH = {
   /** `{msg, refused, trust_rejected}`: the dial a `Launch` asked for failed. `refused` is the
    *  host's reason token (`"profile-locked"`) or `null`. */
   DIAL_END: 25,
+  /** `{fp_hex, id, answer}`: `"Refused"` or `{Failed: why}`, for a `WakeProfile` that did not
+   *  start its seat. */
+  SEAT_WAKE: 26,
 } as const;
 
 /** `pf_console_state` bits. */

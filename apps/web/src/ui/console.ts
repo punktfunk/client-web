@@ -36,6 +36,7 @@ import {
   type ProfilePick,
   reqOf,
   type ScreenTargets,
+  statusOf,
   tizen,
   tvBack,
 } from "@punktfunk/stream";
@@ -1046,9 +1047,13 @@ export class ConsoleUi implements Ui {
         return;
       }
       case "WakeProfile": {
-        // No answer: the console reads the list again until the seat is up.
+        // A started wake has no answer: the console reads the list again until the seat is up.
         const host = origin ? this.apiFor(origin) : undefined;
-        void host?.wakeProfile(str("id")).catch((e: unknown) => console.warn("punktfunk: profile seat did not wake", e));
+        const [fp, id] = [str("fp_hex"), str("id")];
+        void host?.wakeProfile(id).catch((e: unknown) => {
+          const answer = statusOf(e) === 403 ? "Refused" : { Failed: e instanceof Error ? e.message : String(e) };
+          this.engine.console.push(CONSOLE_PUSH.SEAT_WAKE, { fp_hex: fp, id, answer });
+        });
         return;
       }
       case "SetProfile": {
