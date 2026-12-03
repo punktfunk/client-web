@@ -683,7 +683,7 @@ export class ConsoleUi implements Ui {
         // Once per refusal: a redraw of the same screen is not another one.
         if (was?.kind === "unlock") return;
         this.dialled = false;
-        c.phase(7, s.error ?? "");
+        c.push(CONSOLE_PUSH.DIAL_END, { msg: s.error ?? "", refused: "profile-locked", trust_rejected: false });
         return;
       case "pair": {
         const pin = this.pendingPin;
@@ -953,11 +953,6 @@ export class ConsoleUi implements Ui {
     const origin = this.originOf(l.fp_hex, l.addr);
     if (!origin) return;
     this.dialled = true;
-    if (l.request_access) {
-      this.pendingKnock = origin;
-      this.actions?.connect(origin);
-      return;
-    }
     const now = this.engine.current;
     const profile = l.profile ?? "";
     // `profile-locked`: this launch is the prompt's, and dials from where the host left it.

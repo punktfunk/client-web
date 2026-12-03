@@ -5,7 +5,7 @@
 import type { ProfilePick } from "./profiles.ts";
 import type { ScreenTargets } from "./screens.ts";
 
-/** `pf_console_push` kinds. The numbers are Apple's (`clients/apple/native/src/console.rs`). */
+/** `pf_console_push` kinds: `pf_console_ui::bridge::Push`, whose codes every host passes. */
 export const CONSOLE_PUSH = {
   HOSTS: 0,
   PAIR: 1,
@@ -23,12 +23,15 @@ export const CONSOLE_PUSH = {
   NAVIGATE: 15,
   /** `{fp_hex, answer}`: `{Listed: rows}`, `"NoProfiles"` or `{Failed: why}`, for `FetchProfiles`. */
   PROFILES: 20,
-  /** A JSON string: this device's code, which the console shows while a request waits. */
-  DEVICE_CODE: 21,
+  /** `{fp_hex, profile, answer}`: `{Listed: games}` or `{Failed: why}`, for `FetchHidden`. */
+  HIDDEN: 21,
   /** `{fp_hex, profile, app_id, hidden, done, notice}`: what a `SetHidden` came to. */
   HIDE: 22,
-  /** `{fp_hex, profile, answer}`: `{Listed: games}` or `{Failed: why}`, for `FetchHidden`. */
-  HIDDEN: 23,
+  /** A JSON string: this device's code, which the console shows while a request waits. */
+  DEVICE_CODE: 24,
+  /** `{msg, refused, trust_rejected}`: the dial a `Launch` asked for failed. `refused` is the
+   *  host's reason token (`"profile-locked"`) or `null`. */
+  DIAL_END: 25,
 } as const;
 
 /** `pf_console_state` bits. */
@@ -94,7 +97,6 @@ export type ConsoleAction =
         launch: string | null;
         title: string;
         preset: string | null;
-        request_access: boolean;
         /** The profile to play as, which the console's own gate picked; `null` names none. */
         profile?: string | null;
       };

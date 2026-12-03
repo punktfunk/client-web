@@ -5,7 +5,8 @@
 //! The page is the shell's host, as Android and Apple are: it pushes the model as
 //! `pf_console_ui::bridge` JSON and reads back what the shell raised through
 //! `pf_console_event`, one JSON value per call. Apple's C ABI
-//! (`clients/apple/native/src/console.rs`) is the model; the push kinds keep its numbers.
+//! (`clients/apple/native/src/console.rs`) is the model; a push goes through the bridge's own
+//! table, `bridge::apply_push`, under its `bridge::Push` code.
 //!
 //! Single-threaded by construction — the page's `requestAnimationFrame` and every event handler
 //! land on the same wasm thread — so the state is a `RefCell` in a `thread_local!`. Events leave
@@ -14,14 +15,12 @@
 use pf_client_core::console::{PointerButton, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuNav, MenuSample};
 use pf_console_ui::bridge::{
-    phase_code, CreateOptions, EntryJson, Event, GamesPush, Pads, PadsJson, PhasePush, PresetJson,
-    Published, PHASE_PROFILE_LOCKED,
+    apply_push, phase_code, CreateOptions, Event, Pads, Published, Push, Routed,
 };
 use pf_console_ui::os_theme::set_os_reduce_motion;
 use pf_console_ui::{
     decode_poster_off_thread, set_style_override, BackdropStyle, Console, ConsoleHandles,
-    HiddenAnswer, HideAnswer, HostRow, InputSource, Key, PairStatus, Platform, SnapshotStore,
-    Stale, Viewport, WakeStatus, MIN_GPU_CACHE_BYTES,
+    InputSource, Key, Platform, SnapshotStore, Viewport, MIN_GPU_CACHE_BYTES,
 };
 use skia_safe::gpu::{self, DirectContext, SurfaceOrigin};
 use skia_safe::{Color, ColorType, Surface};
@@ -157,7 +156,7 @@ fn start(opts: CreateOptions) -> anyhow::Result<App> {
     };
     let (mut opts, entry, store) = opts.into_console(platform);
     // A Vulkan compute codec: a browser has no device to run it on.
-    opts.pyrowave_ok = false;
+    opts.device.pyrowave_ok = false;
     opts.gpu_cache_bytes = GPU_CACHE_BYTES;
     let handles = ConsoleHandles::new();
     let console = Console::new(opts, entry, &handles)?;
@@ -262,8 +261,8 @@ pub extern "C" fn pf_console_pad(buttons: u32, lx: i32, ly: i32) {
 }
 
 /// Where the session the shell asked for stands: 0 connecting, 1 streaming, 2 failed, 3 ended
-/// (`message` empty = a clean end), 4 reconnecting, 6 awaiting approval, 7 failed as
-/// `profile-locked` (`message` the host's sentence, empty when it said none).
+/// (`message` empty = a clean end), 4 reconnecting, 6 awaiting approval. A refusal the host
+/// typed goes as `Push::DialEnd` instead.
 ///
 /// # Safety
 /// `ptr` points to `len` readable bytes of UTF-8 for the call, or is null.
@@ -271,25 +270,10 @@ pub extern "C" fn pf_console_pad(buttons: u32, lx: i32, ly: i32) {
 pub unsafe extern "C" fn pf_console_phase(phase: u32, ptr: *const u8, len: u32) {
     // SAFETY: the caller guarantees `len` readable bytes at `ptr` when it is not null.
     let msg = unsafe { utf8(ptr, len) }.unwrap_or("");
-    let Ok(code) = u8::try_from(phase) else {
+    let Some(phase) = u8::try_from(phase).ok().and_then(|c| phase_code(c, msg)) else {
         return;
     };
-    let Some(phase) = phase_code(code, msg) else {
-        return;
-    };
-    with_app((), |app| {
-        // A pad held across the stream's edges must not fire into the other side.
-        if matches!(
-            phase,
-            SessionPhase::Streaming | SessionPhase::Ended(_) | SessionPhase::Failed(_)
-        ) {
-            app.nav.reset();
-        }
-        if code == PHASE_PROFILE_LOCKED {
-            app.console.profile_locked();
-        }
-        app.console.session_phase(phase);
-    });
+    with_app((), |app| app.phase(phase));
 }
 
 /// Move what the shell's prompt typed for the `Launch` it last raised into the session, for
@@ -330,64 +314,8 @@ pub extern "C" fn pf_console_leave_out(what: u32) {
     with_app((), |app| app.uncapped = what & 4 != 0);
 }
 
-// `pf_console_push` kinds, each with the JSON it takes. The numbers are Apple's.
-
-/// `[HostRow]` — the home carousel.
-const PUSH_HOSTS: u32 = 0;
-/// `{"req": …, "phase": "Busy" | {"Failed": "why"} | {"Paired": {"key": "…"}}}`, `req` the
-/// `Pair` or `RequestAccess` command's.
-const PUSH_PAIR: u32 = 1;
-/// `WakeStatus` under the `Wake`'s `req`, or `null` when the wake ended.
-const PUSH_WAKE: u32 = 2;
-/// A JSON string: a one-shot toast.
-const PUSH_NOTICE: u32 = 3;
-/// Anything: a library fetch is starting for the shelf on screen.
-const PUSH_LIBRARY_BEGIN: u32 = 5;
-/// `{"req": …, "phase": "Loading" | "Empty" | "Ready" | {"Error": {"title", "body",
-/// "can_retry"}}}`, `req` the `FetchLibrary`'s.
-const PUSH_LIBRARY_PHASE: u32 = 6;
-/// `{"req": …, "games": [LibraryGame]}` — the fetched catalog for that `FetchLibrary`.
-const PUSH_LIBRARY_GAMES: u32 = 7;
-/// `[{"app_id", "state"}]` — the host's running games.
-const PUSH_LIBRARY_RUNNING: u32 = 9;
-/// `0` fresh, `1` waking, `2` offline.
-const PUSH_LIBRARY_STALE: u32 = 10;
-/// `Settings` changed elsewhere; the shell reads it on its next change. Not a save.
-const PUSH_SETTINGS: u32 = 11;
-/// `[{id, name, overrides}]` — the preset catalog.
-const PUSH_PRESETS: u32 = 12;
-/// `KnownHosts` — the records `punktfunk://` links are built from.
-const PUSH_KNOWN_HOSTS: u32 = 13;
-/// `{"label", "pref", "pads": [PadInfo]}` — the connected controllers.
-const PUSH_PADS: u32 = 14;
-/// `{}` for Home, `{"library": HostRow}` for a shelf — re-roots before the next frame.
-const PUSH_NAVIGATE: u32 = 15;
-/// `{"fp_hex", "answer": ProfilesAnswer}` — what a host answered `FetchProfiles` with.
-const PUSH_PROFILES: u32 = 20;
-/// A JSON string: this device's code. Not Apple's: Apple has its identity at create, and the page
-/// has the device key only once a connect has loaded it.
-const PUSH_DEVICE_CODE: u32 = 21;
-
-/// `HideAnswer` — what a `SetHidden` came to. Apple's number.
-const PUSH_HIDE: u32 = 22;
-/// `{"fp_hex", "profile", "answer": HiddenAnswer}` — what a profile hides, for `FetchHidden`.
-/// Not Apple's 21, which is the device code here.
-const PUSH_HIDDEN: u32 = 23;
-
-#[derive(serde::Deserialize)]
-struct ProfilesPush {
-    fp_hex: String,
-    answer: pf_console_ui::model::ProfilesAnswer,
-}
-
-#[derive(serde::Deserialize)]
-struct HiddenPush {
-    fp_hex: String,
-    profile: String,
-    answer: HiddenAnswer,
-}
-
-/// Hand the shell a model update. A bad kind or bad JSON is a logged no-op.
+/// Hand the shell a model update: `kind` is a `bridge::Push` code and `ptr` that kind's JSON.
+/// A bad kind or bad JSON is a logged no-op.
 ///
 /// # Safety
 /// `ptr` points to `len` readable bytes of UTF-8 for the call.
@@ -397,56 +325,22 @@ pub unsafe extern "C" fn pf_console_push(kind: u32, ptr: *const u8, len: u32) {
     let Some(text) = (unsafe { utf8(ptr, len) }) else {
         return;
     };
+    let Some(push) = u8::try_from(kind).ok().and_then(Push::from_code) else {
+        println!("punktfunk-web: console push {kind} ignored");
+        return;
+    };
     with_app((), |app| {
-        let (console, library) = (&app.handles.console, &app.handles.library);
-        let done = match kind {
-            PUSH_HOSTS => json::<Vec<HostRow>>(text).map(|v| console.set_hosts(v)),
-            PUSH_PAIR => json::<PairStatus>(text).map(|v| console.set_pair(v)),
-            PUSH_WAKE => json::<Option<WakeStatus>>(text).map(|v| console.set_wake(v)),
-            PUSH_NOTICE => json::<String>(text).map(|v| console.set_notice(v)),
-            PUSH_LIBRARY_BEGIN => {
-                library.begin_fetch();
-                // The fetch clears the shelf's art; covers queued for the last one are stale.
-                app.art.clear();
-                Some(())
-            }
-            PUSH_LIBRARY_PHASE => {
-                json::<PhasePush>(text).map(|v| library.set_phase(&v.req, v.phase))
-            }
-            PUSH_LIBRARY_GAMES => {
-                json::<GamesPush>(text).map(|v| library.set_games(&v.req, v.games))
-            }
-            PUSH_LIBRARY_RUNNING => json::<Vec<pf_client_core::library::RunningGame>>(text)
-                .map(|v| library.set_running(&v)),
-            PUSH_LIBRARY_STALE => json::<u8>(text).map(|v| {
-                library.set_stale(match v {
-                    1 => Stale::Waking,
-                    2 => Stale::Offline,
-                    _ => Stale::No,
-                });
-            }),
-            PUSH_SETTINGS => json(text).map(|v| app.store.set(v)),
-            PUSH_PRESETS => json::<Vec<PresetJson>>(text).map(|v| {
-                app.store
-                    .set_presets(v.into_iter().map(Into::into).collect())
-            }),
-            PUSH_KNOWN_HOSTS => json(text).map(|v| app.store.set_known_hosts(v)),
-            PUSH_PADS => json::<PadsJson>(text).map(|mut v| {
-                console.set_other_devices(v.take_others());
-                app.pads = v.into_pads();
-            }),
-            PUSH_NAVIGATE => json::<EntryJson>(text).map(|v| app.console.navigate(v.into_entry())),
-            PUSH_PROFILES => {
-                json::<ProfilesPush>(text).map(|v| console.set_profiles(&v.fp_hex, v.answer))
-            }
-            PUSH_DEVICE_CODE => json::<String>(text).map(|v| console.set_device_code(v)),
-            PUSH_HIDE => json::<HideAnswer>(text).map(|v| console.set_hide_answer(v)),
-            PUSH_HIDDEN => json::<HiddenPush>(text)
-                .map(|v| console.set_hidden_list(&v.fp_hex, &v.profile, v.answer)),
-            _ => None,
-        };
-        if done.is_none() {
-            println!("punktfunk-web: console push {kind} ignored");
+        match apply_push(&app.handles, &app.store, push, text) {
+            Some(Routed::Done) => {}
+            Some(Routed::Navigate(entry)) => app.console.navigate(entry),
+            Some(Routed::Pads(pads)) => app.pads = pads,
+            Some(Routed::Prompt(prompt)) => app.console.prompt(prompt),
+            Some(Routed::Ended(outcome)) => app.phase(SessionPhase::Ended(outcome)),
+            None => println!("punktfunk-web: console push {kind} ignored"),
+        }
+        // The fetch clears the shelf's art; covers queued for the last one are stale.
+        if push == Push::LibraryBegin {
+            app.art.clear();
         }
     });
 }
@@ -532,6 +426,15 @@ const KEYS: [Key; 13] = [
 ];
 
 impl App {
+    /// Hand the shell where its session stands.
+    fn phase(&mut self, phase: SessionPhase<'_>) {
+        // A pad held across the stream's edges must not fire into the other side.
+        if matches!(phase, SessionPhase::Streaming | SessionPhase::Ended(_)) {
+            self.nav.reset();
+        }
+        self.console.session_phase(phase);
+    }
+
     /// One frame, unless there is nothing to draw it on or no need to. `true` when it drew.
     fn draw(&mut self, width: i32, height: i32) -> bool {
         if width <= 0 || height <= 0 {
@@ -551,7 +454,7 @@ impl App {
         if self.console.in_stream() && !self.console.holds_launch() {
             if !self.cleared {
                 surface.canvas().clear(Color::TRANSPARENT);
-                self.gpu.flush_and_submit();
+                let _ = self.gpu.flush_and_submit();
                 self.cleared = true;
             }
             return false;
@@ -568,7 +471,7 @@ impl App {
         let (label, pref, pads) = &self.pads;
         self.console
             .frame(surface.canvas(), &viewport, label.as_deref(), *pref, pads);
-        self.gpu.flush_and_submit();
+        let _ = self.gpu.flush_and_submit();
         self.drawn = Some(now);
         true
     }
