@@ -36,6 +36,7 @@ import {
   type ProfilePick,
   reqOf,
   type ScreenTargets,
+  statusOf,
   tizen,
   tvBack,
 } from "@punktfunk/stream";
@@ -147,6 +148,9 @@ export class ConsoleUi implements Ui {
   /** Host rows by the key the console knows them by, and the origin each stands for. */
   private origins = new Map<string, string>();
   private hosts: HostCard[] = [];
+  /** The console's Auto-wake setting, which the Home rows carry: off, OK dials a sleeping host
+   *  without waking it. */
+  private autoWake = savedSettings()["auto_wake"] !== false;
   /** The shelf the console was last handed, and which covers it already has. */
   private shelf: string | null = null;
   private gamesSent = "";
@@ -683,7 +687,7 @@ export class ConsoleUi implements Ui {
         // Once per refusal: a redraw of the same screen is not another one.
         if (was?.kind === "unlock") return;
         this.dialled = false;
-        c.phase(7, s.error ?? "");
+        c.push(CONSOLE_PUSH.DIAL_END, { msg: s.error ?? "", refused: "profile-locked", trust_rejected: false });
         return;
       case "pair": {
         const pin = this.pendingPin;
@@ -852,6 +856,7 @@ export class ConsoleUi implements Ui {
     this.origins.clear();
     const rows = this.hosts.map((h) => {
       const row = hostRow(h, known.get(h.origin)?.fingerprint ?? h.fingerprint, this.screensOf(h.origin));
+      row.auto_wake_off = !this.autoWake;
       this.origins.set(row.key, h.origin);
       return row;
     });
@@ -927,6 +932,11 @@ export class ConsoleUi implements Ui {
         // A private window: the settings last this visit.
       }
       this.actions?.setSettings(pageSettings(e.settings));
+      const autoWake = e.settings["auto_wake"] !== false;
+      if (autoWake !== this.autoWake) {
+        this.autoWake = autoWake;
+        if (this.started) this.pushHosts();
+      }
     }
   }
 
@@ -953,11 +963,6 @@ export class ConsoleUi implements Ui {
     const origin = this.originOf(l.fp_hex, l.addr);
     if (!origin) return;
     this.dialled = true;
-    if (l.request_access) {
-      this.pendingKnock = origin;
-      this.actions?.connect(origin);
-      return;
-    }
     const now = this.engine.current;
     const profile = l.profile ?? "";
     // `profile-locked`: this launch is the prompt's, and dials from where the host left it.
@@ -1051,9 +1056,24 @@ export class ConsoleUi implements Ui {
         return;
       }
       case "WakeProfile": {
-        // No answer: the console reads the list again until the seat is up.
+        // A started wake has no answer: the console reads the list again until the seat is up.
         const host = origin ? this.apiFor(origin) : undefined;
-        void host?.wakeProfile(str("id")).catch((e: unknown) => console.warn("punktfunk: profile seat did not wake", e));
+        const [fp, id] = [str("fp_hex"), str("id")];
+        void host?.wakeProfile(id).catch((e: unknown) => {
+          const answer = statusOf(e) === 403 ? "Refused" : { Failed: e instanceof Error ? e.message : String(e) };
+          this.engine.console.push(CONSOLE_PUSH.SEAT_WAKE, { fp_hex: fp, id, answer });
+        });
+        return;
+      }
+      case "CancelPair": {
+        // Back on a Pair screen whose request waits on the host's operator: withdraw it, so a
+        // late approval opens nothing. The console has closed that screen, so the engine goes
+        // idle rather than back to Pair.
+        const req = reqOf(body);
+        if (req.host !== this.pairReq.host || req.epoch !== this.pairReq.epoch) return;
+        if (this.pendingKnock === null && this.engine.current.kind !== "awaiting-approval") return;
+        this.pendingKnock = null;
+        this.actions?.back();
         return;
       }
       case "SetProfile": {

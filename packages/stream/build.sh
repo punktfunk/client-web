@@ -33,7 +33,7 @@ command -v emcc >/dev/null || {
 
 # --- Skia -------------------------------------------------------------------------------------
 #
-# 🛑 rust-skia's own wasm archives cannot be used here. They are — 0.99.0 and 0.153.2 alike —
+# 🛑 rust-skia's own wasm archives cannot be used here. They are — 0.99.0 and 0.158.0 alike —
 # compiled for EMSCRIPTEN exception handling, while Rust's `wasm32-unknown-emscripten` std has
 # used WASM exception handling since 1.87. The two cannot be linked: with the prebuilt the link
 # ends in `undefined symbol: emscripten_longjmp`, and stripping rustc's `-fwasm-exceptions` to
@@ -43,7 +43,7 @@ command -v emcc >/dev/null || {
 # That archive is published, so a build downloads it (punktfunk's ci/skia-binaries.sh pins its
 # digest). A key nobody published 404s, skia-bindings then builds from source (30+ minutes), and
 # the result is packed into the cache below. A cached archive always wins, so rebuilds work offline.
-skia_key="b7f043e0b1e2a850e702-wasm32-unknown-emscripten-ganesh-gl-jpegd-jpege-pdf-textlayout"
+skia_key="92f4495fa0fd94959e3b-wasm32-unknown-emscripten-ganesh-gl-jpegd-jpege-pdf-textlayout"
 cache="${PF_SKIA_WASM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/punktfunk/skia-wasm}"
 archive="$cache/skia-binaries-$skia_key.tar.gz"
 # Match what rustc emits for this target. Applies to every emcc the build runs, which is what we
@@ -53,7 +53,7 @@ if [ -f "$archive" ]; then
   export SKIA_BINARIES_URL="file://$cache/skia-binaries-{key}.tar.gz"
 else
   # Not inline in `${…:-…}`: the `}` of `{key}` would end the expansion there.
-  published='https://git.unom.io/api/packages/unom/generic/skia-binaries/0.153.3/skia-binaries-{key}.tar.gz'
+  published='https://git.unom.io/api/packages/unom/generic/skia-binaries/0.158.0/skia-binaries-{key}.tar.gz'
   export SKIA_BINARIES_URL="${SKIA_BINARIES_URL:-$published}"
 fi
 

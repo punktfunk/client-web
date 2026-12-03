@@ -198,14 +198,14 @@ WebTransport plane is not at the page's hostname; `Engine.create({ transportHost
 
 ### Skia is our own build
 
-rust-skia's published wasm archives — 0.99.0 and 0.153.2 alike — are compiled for **emscripten**
+rust-skia's published wasm archives — 0.99.0 and 0.158.0 alike — are compiled for **emscripten**
 exception handling, while Rust's `wasm32-unknown-emscripten` std has used **wasm** exception
 handling since 1.87. They cannot be linked: with the prebuilt the link ends in
 `undefined symbol: emscripten_longjmp`, and dropping rustc's `-fwasm-exceptions` to meet it
 halfway ends in `undefined symbol: __cpp_exception` from libstd instead.
 
 So Skia is built with `EMCC_CFLAGS=-fwasm-exceptions`, and that archive is published on the
-[unom package registry](https://git.unom.io/unom/-/packages/generic/skia-binaries/0.153.3).
+[unom package registry](https://git.unom.io/unom/-/packages/generic/skia-binaries/0.158.0).
 `build.sh` downloads it and keeps a copy under `~/.cache/punktfunk/skia-wasm/`, so later builds
 work offline. A key nobody published — after a `skia-safe` bump — builds from source (30 minutes, under
 emsdk 4.0.9: skia-bindings 0.99's bindgen does not run under 6.x) and lands in the same cache; publish that archive and pin its digest in Punktfunk's
