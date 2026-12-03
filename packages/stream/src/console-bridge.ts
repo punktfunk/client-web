@@ -63,6 +63,8 @@ export interface ConsoleHostRow {
   online: boolean;
   mgmt_port: number;
   can_wake: boolean;
+  /** Auto-wake is off: OK on a sleeping card dials without waking it. Absent wakes on OK. */
+  auto_wake_off?: boolean;
   /** Last successful connect, UNIX seconds. */
   last_used: number | null;
   os: string;

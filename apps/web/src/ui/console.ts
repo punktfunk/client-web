@@ -148,6 +148,9 @@ export class ConsoleUi implements Ui {
   /** Host rows by the key the console knows them by, and the origin each stands for. */
   private origins = new Map<string, string>();
   private hosts: HostCard[] = [];
+  /** The console's Auto-wake setting, which the Home rows carry: off, OK dials a sleeping host
+   *  without waking it. */
+  private autoWake = savedSettings()["auto_wake"] !== false;
   /** The shelf the console was last handed, and which covers it already has. */
   private shelf: string | null = null;
   private gamesSent = "";
@@ -853,6 +856,7 @@ export class ConsoleUi implements Ui {
     this.origins.clear();
     const rows = this.hosts.map((h) => {
       const row = hostRow(h, known.get(h.origin)?.fingerprint ?? h.fingerprint, this.screensOf(h.origin));
+      row.auto_wake_off = !this.autoWake;
       this.origins.set(row.key, h.origin);
       return row;
     });
@@ -928,6 +932,11 @@ export class ConsoleUi implements Ui {
         // A private window: the settings last this visit.
       }
       this.actions?.setSettings(pageSettings(e.settings));
+      const autoWake = e.settings["auto_wake"] !== false;
+      if (autoWake !== this.autoWake) {
+        this.autoWake = autoWake;
+        if (this.started) this.pushHosts();
+      }
     }
   }
 
