@@ -1056,6 +1056,17 @@ export class ConsoleUi implements Ui {
         });
         return;
       }
+      case "CancelPair": {
+        // Back on a Pair screen whose request waits on the host's operator: withdraw it, so a
+        // late approval opens nothing. The console has closed that screen, so the engine goes
+        // idle rather than back to Pair.
+        const req = reqOf(body);
+        if (req.host !== this.pairReq.host || req.epoch !== this.pairReq.epoch) return;
+        if (this.pendingKnock === null && this.engine.current.kind !== "awaiting-approval") return;
+        this.pendingKnock = null;
+        this.actions?.back();
+        return;
+      }
       case "SetProfile": {
         const at = this.originOf(str("key"), "");
         if (!at) return;
