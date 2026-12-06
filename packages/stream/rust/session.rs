@@ -562,6 +562,8 @@ pub unsafe extern "C" fn pf_session_hello(
             // A page knows neither the panel's size nor, for sure, the OS under the browser.
             display_mm: None,
             platform: None,
+            // A browser has no client certificate; it moves its key over the token exchange.
+            rollover: None,
         });
         c.pending = 0;
         c.fps = fps;
