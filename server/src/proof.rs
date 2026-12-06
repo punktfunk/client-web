@@ -2,7 +2,8 @@
 //!
 //! The proof is one fixed request, `GET /api/v1/webtransport`, carrying nothing of a visitor's. A
 //! Punktfunk host answers with its plane's certificate hash, signed by the identity that served
-//! the request. Anything else has received that one request, and receives nothing more.
+//! the request. A current host signs it with its browser key and ML-DSA-87 identity too, and that
+//! identity names both. Anything else has received that one request, and receives nothing more.
 
 use crate::hosts::Hosts;
 use crate::lanes::Pass;
@@ -11,7 +12,7 @@ use axum::body::Bytes;
 use axum::http::{header, Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
-use punktfunk_core::tls::verify_plane_attestation;
+use punktfunk_core::tls::{cert_fingerprint, verify_plane_attestation, verify_plane_rollover};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -20,7 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 const REFUSED_FOR: Duration = Duration::from_secs(60);
 /// Proven hosts, kept clients and unlisted pins at once; the least recently used goes first.
 pub const KEPT: usize = 64;
-/// The answer is under a kilobyte. A server that sends more is not a host.
+/// The answer is about 21 KB, most of it the ML-DSA-87 certificate and signature. A server that
+/// sends more than this is not a host.
 const MAX_BODY: usize = 64 << 10;
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest a browser pins a plane certificate by hash. The attestation does not sign
@@ -276,10 +278,48 @@ struct Published {
     expires_at: u64,
     cert_hash_sig: Option<String>,
     host_cert_der: Option<String>,
+    browser_sig: Option<String>,
+    browser_cert_der: Option<String>,
+    mldsa_sig: Option<String>,
+    mldsa_cert_der: Option<String>,
+    rollover_sig: Option<String>,
 }
 
-/// A host's plane, signed by the identity that `presented` the TLS leaf: anything less is not a
-/// host. One without a signature has an RSA identity, which only an operator's list reaches.
+impl Published {
+    /// The browser key's and the ML-DSA-87 identity's signatures over the plane, and the
+    /// statement in which the P-256 identity in `host_der` names both keys. Each must verify. A
+    /// host that sends none of them predates them.
+    fn later_keys_hold(&self, host_der: &[u8]) -> bool {
+        let fields = [
+            &self.browser_sig,
+            &self.browser_cert_der,
+            &self.mldsa_sig,
+            &self.mldsa_cert_der,
+            &self.rollover_sig,
+        ];
+        if fields.iter().all(|f| f.is_none()) {
+            return true;
+        }
+        let b64 = |s: &Option<String>| {
+            let s = s.as_deref()?;
+            base64::engine::general_purpose::STANDARD.decode(s).ok()
+        };
+        let sig = |s: &Option<String>| unhex(s.as_deref()?);
+        let checked = || {
+            let (browser, mldsa) = (b64(&self.browser_cert_der)?, b64(&self.mldsa_cert_der)?);
+            let hash = &self.cert_hash_sha256;
+            verify_plane_attestation(hash, &sig(&self.browser_sig)?, &browser).ok()?;
+            verify_plane_attestation(hash, &sig(&self.mldsa_sig)?, &mldsa).ok()?;
+            let (browser, mldsa) = (cert_fingerprint(&browser), cert_fingerprint(&mldsa));
+            verify_plane_rollover(&sig(&self.rollover_sig)?, host_der, &browser, &mldsa).ok()
+        };
+        checked().is_some()
+    }
+}
+
+/// A host's plane, signed by the identity that `presented` the TLS leaf, and by the later keys it
+/// names: anything less is not a host. One without a signature has an RSA identity, which only an
+/// operator's list reaches.
 fn attested(body: Bytes, presented: Option<[u8; 32]>) -> Outcome {
     let Ok(p) = serde_json::from_slice::<Published>(&body) else {
         return Outcome::Refused(NOT_A_HOST);
@@ -292,7 +332,8 @@ fn attested(body: Bytes, presented: Option<[u8; 32]>) -> Outcome {
         let sig = unhex(sig)?;
         let der = base64::engine::general_purpose::STANDARD.decode(der).ok()?;
         let fp = verify_plane_attestation(&p.cert_hash_sha256, &sig, &der).ok()?;
-        (Some(fp) == presented).then_some((fp, hash))
+        let held = Some(fp) == presented && p.later_keys_hold(&der);
+        held.then_some((fp, hash))
     };
     match checked() {
         Some((fp, plane_hash)) => Outcome::Host {
@@ -341,5 +382,57 @@ mod tests {
         let until = proofs.0.lock().unwrap()["10.0.0.2:47990"].until;
         assert!(until <= Instant::now() + PLANE_LIFE);
         assert!(proofs.recall("10.0.0.2:47990", false).is_some());
+    }
+
+    /// A host's answer, made by the host: every key signs the plane, and the P-256 identity
+    /// names the other two. Any one that fails is not a host; a host that sends none is older.
+    #[test]
+    fn a_host_s_later_keys_must_hold_when_it_sends_them() {
+        let vector = include_str!("../../packages/stream/src/plane-attestation-vectors.json");
+        let mut v: serde_json::Value = serde_json::from_str(vector).unwrap();
+        v["port"] = 9778.into();
+        v["expires_at"] = 4_000_000_000u64.into();
+        let der = v["host_cert_der"].as_str().unwrap();
+        let fp = cert_fingerprint(
+            &base64::engine::general_purpose::STANDARD
+                .decode(der)
+                .unwrap(),
+        );
+        let body = |v: &serde_json::Value| Bytes::from(v.to_string());
+        let host = |o: Outcome| matches!(o, Outcome::Host { fp: f, .. } if f == fp);
+
+        assert!(host(attested(body(&v), Some(fp))));
+        assert!(!host(attested(body(&v), Some([0; 32]))), "another leaf");
+        // Swapped signatures: each key's signature is checked by its own certificate.
+        for (a, b) in [
+            ("browser_sig", "mldsa_sig"),
+            ("rollover_sig", "cert_hash_sig"),
+        ] {
+            let mut swapped = v.clone();
+            swapped[a] = v[b].clone();
+            swapped[b] = v[a].clone();
+            assert!(!host(attested(body(&swapped), Some(fp))), "{a}");
+        }
+        // A rollover that names another browser key does not hold.
+        let mut other = v.clone();
+        other["browser_cert_der"] = v["host_cert_der"].clone();
+        other["browser_sig"] = v["cert_hash_sig"].clone();
+        assert!(!host(attested(body(&other), Some(fp))));
+        let mut part = v.clone();
+        part.as_object_mut().unwrap().remove("rollover_sig");
+        assert!(!host(attested(body(&part), Some(fp))), "some, not all");
+
+        let mut older = v.clone();
+        for f in [
+            "browser_sig",
+            "browser_cert_der",
+            "mldsa_sig",
+            "mldsa_cert_der",
+            "rollover_sig",
+        ] {
+            older.as_object_mut().unwrap().remove(f);
+        }
+        assert!(host(attested(body(&older), Some(fp))));
+        assert!(body(&v).len() < MAX_BODY);
     }
 }

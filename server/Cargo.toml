@@ -46,8 +46,6 @@ punktfunk-core = { git = "https://git.unom.io/unom/punktfunk", rev = "a27b4da737
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.29"
-# A loopback plane for the bridge tests: `Identity::self_signed`.
-wtransport = { version = "0.7", default-features = false, features = ["aws-lc-rs", "self-signed"] }
 
 [profile.release]
 lto = "thin"
