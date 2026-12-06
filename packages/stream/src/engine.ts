@@ -353,6 +353,8 @@ export class Engine {
   private keyEpoch = 0;
   /** The fingerprint the last `connect` was told to expect, for the reconnects this engine makes. */
   private expect: string | undefined;
+  /** Later keys this connect pinned as pending; a live session confirms them. */
+  private laterKeys: pf.HostKeys | undefined;
   /** Where every carrier puts what it receives. */
   private readonly feed: Feed;
   /** What the current dial rides, and how it gives way to the bridge while it may. */
@@ -524,16 +526,22 @@ export class Engine {
     if (stored && expect && stored.toLowerCase() !== expect) {
       return this.set({ kind: "untrusted", origin, reason: words.browser_link_other_host() });
     }
-    const known = stored ?? expect;
-    if (known) {
+    const pin = pf.hosts.pin(origin) ?? (expect ? { fingerprint: expect } : null);
+    if (pin) {
+      let later: pf.HostKeys | undefined;
       try {
-        await pf.verify(this.plane, known);
+        later = await pf.verify(this.plane, pin);
       } catch (e) {
         // Refuse before dialling. A host that cannot prove it is the one we paired with may still
         // be reachable — that is exactly the case this exists to catch.
         return stale() ? undefined : this.set({ kind: "untrusted", origin, reason: message(e) });
       }
       if (stale()) return;
+      // Later keys a paired host's identity named wait for a live session to be confirmed.
+      if (later && stored && !pin.keys) {
+        pf.hosts.remember(origin, { next: later });
+        this.laterKeys = later;
+      }
     }
     const plane = typeof this.target === "object" ? this.target?.plane : undefined;
     pf.hosts.remember(origin, plane ? { plane } : {});
@@ -1100,6 +1108,7 @@ export class Engine {
     this.plane = null;
     this.seatPlane = null;
     this.boundHash = null;
+    this.laterKeys = undefined;
     this.tunnel?.close();
     this.tunnel = null;
     this.host = null;
@@ -1134,9 +1143,8 @@ export class Engine {
   /** A request for access was approved: the host is pinned as a PIN pairing pins it, from its
    *  attested identity. */
   private async pinApproved(origin: string): Promise<void> {
-    const plane = this.plane;
-    const fp = plane ? await pf.hostFingerprint(plane) : null;
-    if (fp) pf.hosts.remember(origin, { fingerprint: fp });
+    const pin = this.plane ? await pf.pairedPin(this.plane) : null;
+    if (pin) pf.hosts.remember(origin, pin);
   }
 
   /** The device key could not be loaded or made, so nothing can sign for this browser. An older
@@ -1398,9 +1406,9 @@ export class Engine {
       this.settled = true;
       // The fingerprint stored is the long-lived identity's, not the plane's throwaway
       // certificate, which is replaced every twelve days.
-      void pf.hostFingerprint(this.plane).then((fp) => {
+      void pf.pairedPin(this.plane).then((pin) => {
         // Kept even if the page has moved on: the host has stored this device by now.
-        if (fp) pf.hosts.remember(origin, { fingerprint: fp });
+        if (pin) pf.hosts.remember(origin, pin);
         if (this.origin === origin) this.set({ kind: "paired", origin });
       });
     } else if (phase === CRED.FAILED) {
@@ -1451,6 +1459,11 @@ export class Engine {
     }
     if (phase !== SESSION.LIVE) return;
     this.offeredSince = 0;
+    // A session went live on a plane the pending keys proved: from here on only they vouch.
+    if (this.laterKeys && pf.hosts.pin(origin)?.next) {
+      pf.hosts.remember(origin, { keys: this.laterKeys, next: undefined });
+    }
+    this.laterKeys = undefined;
     if (this.knockSince) {
       this.knockSince = 0;
       void this.pinApproved(origin);

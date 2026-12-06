@@ -16,7 +16,8 @@
 // native clients' is, and PAKE pairing is what actually proves the host. Afterwards it is not:
 // pairing stores the host's long-lived fingerprint, the route publishes that identity's signature
 // over the short-lived WebTransport hash, and `verify` refuses to dial a host that cannot produce
-// it.
+// it. A 0.49 host also signs the hash with a P-384 browser key and an ML-DSA-87 identity, which
+// its P-256 identity names; a browser pins those two in its place (`HostKeys`).
 
 import { ours, serverFetch, TooMany } from "./pass.ts";
 import { words } from "./words.ts";
@@ -24,12 +25,14 @@ import type { ProfilePick } from "./profiles.ts";
 import { derToRaw, fromBase64, hexToBytes } from "@punktfunk/host/core";
 
 const CTX = "punktfunk-wt-cert-v1:";
+/** `punktfunk_core::tls::PLANE_ROLLOVER_CONTEXT`: the P-256 identity naming the later keys. */
+const ROLLOVER = "punktfunk-wt-pin-v1:";
 
 /** Where a host's management API lives when the user does not say. */
 export const DEFAULT_MGMT_PORT = 47990;
 
 /** What `GET /api/v1/webtransport` publishes. The two attestation fields are absent on a host
- *  still serving the legacy RSA identity. */
+ *  still serving the legacy RSA identity, and the five after them on a host before 0.49. */
 export interface Plane {
   port: number;
   cert_hash_sha256: string;
@@ -37,6 +40,28 @@ export interface Plane {
   allow_pooling: boolean;
   cert_hash_sig?: string;
   host_cert_der?: string;
+  /** The P-384 browser key's signature over the hash (DER, hex), and its certificate. */
+  browser_sig?: string;
+  browser_cert_der?: string;
+  /** The ML-DSA-87 identity's signature over the hash (hex), and its certificate. */
+  mldsa_sig?: string;
+  mldsa_cert_der?: string;
+  /** The P-256 identity's signature over `ROLLOVER` and both certificates' fingerprints. */
+  rollover_sig?: string;
+}
+
+/** The SHA-256 of a 0.49 host's browser certificate and of its ML-DSA-87 identity, hex. */
+export interface HostKeys {
+  browser: string;
+  mldsa: string;
+}
+
+/** What a browser holds to check a host: the P-256 identity it paired with, the later keys that
+ *  identity named (`next`), and those keys once a session on them went live (`keys`). */
+export interface HostPin {
+  fingerprint: string;
+  next?: HostKeys | undefined;
+  keys?: HostKeys | undefined;
 }
 
 /** `ok`, `blocked` (there, but its certificate has not been accepted in this browser) or
@@ -185,55 +210,150 @@ export async function fetchPlane(origin: string): Promise<Plane> {
   return (await r.json()) as Plane;
 }
 
-// Is this plane's certificate vouched for by the host we paired with?
-//
-// Two things have to hold and neither alone is worth anything: the certificate must be the one
-// whose fingerprint we stored, and it must have signed THIS hash. A host that fails either is
-// not dialled — the point is to refuse before the connection, not after.
-export async function verify(plane: Plane, hostFingerprint: string): Promise<true> {
+/**
+ * Is this plane's certificate vouched for by the host we paired with? Returns the later keys the
+ * plane proved, for the caller to pin, or `undefined` for a host before 0.49.
+ *
+ * Once `keys` are pinned, only they vouch: the P-256 identity alone is not enough. Before that,
+ * the P-256 identity vouches, and its rollover statement must name the later keys the plane
+ * carries; keys pinned as `next` also vouch alone. Each check is a signature over THIS hash, and
+ * a host that fails one is not dialled: the point is to refuse before the connection.
+ */
+export async function verify(plane: Plane, pin: HostPin): Promise<HostKeys | undefined> {
+  const named = await laterKeys(plane);
+  if (pin.keys) {
+    if (!named) throw new Error(words.browser_no_attestation());
+    if (!sameKeys(pin.keys, named)) throw new Error(words.browser_not_paired_host());
+    if (!(await laterKeysSign(plane))) throw new Error(words.browser_bad_signature());
+    return named;
+  }
+  if (pin.next && named && sameKeys(pin.next, named) && (await laterKeysSign(plane))) return named;
+  await identitySigns(plane, pin.fingerprint);
+  if (!named) return undefined;
+  if (!(await laterKeysSign(plane)) || !(await rolloverSigns(plane, named))) {
+    throw new Error(words.browser_bad_signature());
+  }
+  return named;
+}
+
+/** The P-256 identity: the certificate we paired with, and its signature over this hash. */
+async function identitySigns(plane: Plane, hostFingerprint: string): Promise<void> {
   if (!plane.cert_hash_sig || !plane.host_cert_der) {
     throw new Error(words.browser_no_attestation());
   }
   const der = fromBase64(plane.host_cert_der);
-  const seen = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", buffer(der))));
-  if (seen !== hostFingerprint) {
+  if ((await sha256Hex(der)) !== hostFingerprint) {
     throw new Error(words.browser_not_paired_host());
   }
+  const msg = new TextEncoder().encode(CTX + plane.cert_hash_sha256);
+  if (!(await ecdsaVerifies(der, P256, plane.cert_hash_sig, msg))) {
+    throw new Error(words.browser_bad_signature());
+  }
+}
+
+/** The later keys the plane names, or `undefined` when it carries none. */
+async function laterKeys(plane: Plane): Promise<HostKeys | undefined> {
+  if (!plane.browser_cert_der || !plane.mldsa_cert_der) return undefined;
+  return {
+    browser: await sha256Hex(fromBase64(plane.browser_cert_der)),
+    mldsa: await sha256Hex(fromBase64(plane.mldsa_cert_der)),
+  };
+}
+
+const sameKeys = (a: HostKeys, b: HostKeys): boolean =>
+  a.browser === b.browser && a.mldsa === b.mldsa;
+
+/** The later keys' signature over this hash: the ML-DSA-87 one where this browser's WebCrypto
+ *  has ML-DSA-87, the P-384 one elsewhere. */
+async function laterKeysSign(plane: Plane): Promise<boolean> {
+  const msg = new TextEncoder().encode(CTX + plane.cert_hash_sha256);
+  try {
+    const spki = spkiOf(fromBase64(plane.mldsa_cert_der ?? ""), MLDSA87);
+    const key = await crypto.subtle
+      .importKey("spki", buffer(spki), { name: "ML-DSA-87" }, false, ["verify"])
+      .catch(() => null);
+    if (key) {
+      const sig = buffer(hexToBytes(plane.mldsa_sig ?? ""));
+      return await crypto.subtle.verify({ name: "ML-DSA-87" }, key, sig, msg);
+    }
+    const cert = fromBase64(plane.browser_cert_der ?? "");
+    return await ecdsaVerifies(cert, P384, plane.browser_sig ?? "", msg);
+  } catch {
+    return false;
+  }
+}
+
+/** The P-256 identity's statement naming `named`. */
+async function rolloverSigns(plane: Plane, named: HostKeys): Promise<boolean> {
+  const msg = new TextEncoder().encode(ROLLOVER + named.browser + named.mldsa);
+  const cert = fromBase64(plane.host_cert_der ?? "");
+  return ecdsaVerifies(cert, P256, plane.rollover_sig ?? "", msg).catch(() => false);
+}
+
+/** An ECDSA signature (DER, hex) by the key in `cert`. The host signs DER; WebCrypto verifies
+ *  raw `r || s`, the mismatch the client's own signatures have in the other direction. */
+async function ecdsaVerifies(
+  cert: Uint8Array,
+  curve: Spki,
+  sigHex: string,
+  msg: Uint8Array,
+): Promise<boolean> {
+  const p384 = curve === P384;
   const key = await crypto.subtle.importKey(
     "spki",
-    buffer(spkiOf(der)),
-    { name: "ECDSA", namedCurve: "P-256" },
+    buffer(spkiOf(cert, curve)),
+    { name: "ECDSA", namedCurve: p384 ? "P-384" : "P-256" },
     false,
     ["verify"],
   );
-  const ok = await crypto.subtle.verify(
-    { name: "ECDSA", hash: "SHA-256" },
-    key,
-    // The host signs ASN.1 DER; WebCrypto verifies raw `r || s`, the same mismatch the client's
-    // own signatures have in the other direction.
-    buffer(derToRaw(hexToBytes(plane.cert_hash_sig))),
-    new TextEncoder().encode(CTX + plane.cert_hash_sha256),
-  );
-  if (!ok) throw new Error(words.browser_bad_signature());
-  return true;
+  const raw = derToRaw(hexToBytes(sigHex), p384 ? 48 : 32);
+  const alg = { name: "ECDSA", hash: p384 ? "SHA-384" : "SHA-256" };
+  return crypto.subtle.verify(alg, key, buffer(raw), buffer(msg));
 }
+
+const sha256Hex = async (b: Uint8Array): Promise<string> =>
+  hex(new Uint8Array(await crypto.subtle.digest("SHA-256", buffer(b))));
 
 /** WebCrypto refuses a view over a `SharedArrayBuffer`, which is what a plain `Uint8Array`
  *  type leaves open; this is the copy that makes the type say `ArrayBuffer`. */
 const buffer = (b: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(b);
 
-// The SubjectPublicKeyInfo inside an X.509 certificate.
-//
-// A P-256 SPKI is a fixed 91-byte shape, so finding its header is exact rather than a parse: the
-// SEQUENCE, both OIDs and the BIT STRING tag are all determined by the key type. Anything else
-// is not a certificate we can verify, which is the correct answer for a non-P-256 host.
-function spkiOf(der: Uint8Array): Uint8Array {
-  const header = [
+/** A SubjectPublicKeyInfo's fixed header and whole length, for one key type. */
+interface Spki {
+  header: number[];
+  length: number;
+}
+
+const P256: Spki = {
+  header: [
     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
     0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-  ];
-  for (let i = 0; i + 91 <= der.length; i++) {
-    if (header.every((b, j) => der[i + j] === b)) return der.subarray(i, i + 91);
+  ],
+  length: 91,
+};
+const P384: Spki = {
+  header: [
+    0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05,
+    0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00,
+  ],
+  length: 120,
+};
+const MLDSA87: Spki = {
+  header: [
+    0x30, 0x82, 0x0a, 0x32, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+    0x03, 0x13, 0x03, 0x82, 0x0a, 0x21, 0x00,
+  ],
+  length: 2614,
+};
+
+// The SubjectPublicKeyInfo inside an X.509 certificate.
+//
+// Each key type's SPKI has a fixed shape, so finding its header is exact rather than a parse: the
+// SEQUENCE, the OIDs and the BIT STRING tag are all determined by the key type. A certificate on
+// any other key is not one we can verify, which is the correct answer.
+function spkiOf(der: Uint8Array, kind: Spki): Uint8Array {
+  for (let i = 0; i + kind.length <= der.length; i++) {
+    if (kind.header.every((b, j) => der[i + j] === b)) return der.subarray(i, i + kind.length);
   }
   throw new Error(words.browser_cert_no_key());
 }
@@ -251,6 +371,10 @@ export interface KnownHost {
   plane?: string;
   /** The profile this browser plays as on a box with profiles. */
   profile?: ProfilePick;
+  /** The later keys the paired identity named, pending until a session on them goes live. */
+  next?: HostKeys | undefined;
+  /** The later keys, confirmed: from here on only they vouch for this host's plane. */
+  keys?: HostKeys | undefined;
   seen?: number;
 }
 
@@ -279,6 +403,11 @@ export const hosts = {
   },
   fingerprint(origin: string): string | null {
     return hosts.all()[origin]?.fingerprint ?? null;
+  },
+  /** What `verify` checks this host against; `null` unpaired. */
+  pin(origin: string): HostPin | null {
+    const h = hosts.all()[origin];
+    return h?.fingerprint ? { fingerprint: h.fingerprint, next: h.next, keys: h.keys } : null;
   },
   remember(origin: string, fields: KnownHost): void {
     const all = hosts.all();
@@ -315,6 +444,8 @@ export const hosts = {
     const h = all[origin];
     if (!h) return;
     delete h.fingerprint;
+    delete h.next;
+    delete h.keys;
     save(all);
   },
   /** Most recently used first: the list the picker shows. */
@@ -329,8 +460,15 @@ export const hosts = {
 /** The host fingerprint to store at pairing: the identity that signed, not the throwaway plane
  *  certificate, which is replaced every twelve days. */
 export async function hostFingerprint(plane: Plane): Promise<string | null> {
-  if (!plane.host_cert_der) return null;
-  return hex(
-    new Uint8Array(await crypto.subtle.digest("SHA-256", buffer(fromBase64(plane.host_cert_der)))),
-  );
+  return plane.host_cert_der ? sha256Hex(fromBase64(plane.host_cert_der)) : null;
+}
+
+/** What to store at pairing or approval: the identity, and the later keys the plane proves
+ *  against it, confirmed at once. A plane whose later keys do not hold pins the identity alone,
+ *  and the next connect refuses it. */
+export async function pairedPin(plane: Plane): Promise<KnownHost | null> {
+  const fingerprint = await hostFingerprint(plane);
+  if (!fingerprint) return null;
+  const keys = await verify(plane, { fingerprint }).catch(() => undefined);
+  return keys ? { fingerprint, keys, next: undefined } : { fingerprint };
 }
