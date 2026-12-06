@@ -591,17 +591,15 @@ unsafe fn utf8_arg(ptr: *const u8, len: u32) -> Option<String> {
 /// drops any unlock in front of it, and opens a locked profile only for a device it knows.
 ///
 /// # Safety
-/// `sig` must point to 64 readable bytes: WebCrypto's raw `r || s` for P-256.
+/// `sig` must point to `len` readable bytes: WebCrypto's signature, raw `r || s` for ECDSA.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pf_cred_signed(sig: *const u8, len: u32) -> i32 {
-    if sig.is_null() || len != 64 {
+    if sig.is_null() {
         return 0;
     }
-    // SAFETY: the caller guarantees 64 readable bytes, copied out here and not held.
-    let raw: [u8; 64] = unsafe { std::slice::from_raw_parts(sig, 64) }
-        .try_into()
-        .expect("64 bytes");
-    let Some(response) = credential::auth_response(&raw) else {
+    // SAFETY: the caller guarantees `len` readable bytes, read here and not held.
+    let raw = unsafe { std::slice::from_raw_parts(sig, len as usize) };
+    let Some(response) = credential::auth_response(raw) else {
         return 0;
     };
     send_frame(&response);

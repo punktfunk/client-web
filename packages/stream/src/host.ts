@@ -51,6 +51,16 @@ export class VersionSkew extends Error {
   }
 }
 
+/** This device at one host, past the key that signs for it. */
+export interface DeviceAt {
+  /** The fingerprint the host keeps this device under, when that is not the signing key's: a
+   *  device that moved to a new key keeps the one it paired with. */
+  readonly fingerprint?: string | undefined;
+  /** A P-384 or ML-DSA-87 key to move to, and what to do once the host keeps it. The exchange
+   *  signs with it from then on. */
+  readonly next?: { readonly signer: Signer; readonly kept: () => void } | undefined;
+}
+
 export class Host {
   private readonly conn: Connection;
   private readonly client: Promise<ReturnType<typeof api.make>>;
@@ -66,11 +76,13 @@ export class Host {
     /** How the host is reached when not by the page's own `fetch`: the plane's tunnel, for a
      *  packaged page. Every call goes through it, the device exchange included. */
     fetch?: Fetch,
+    private readonly device: DeviceAt = {},
   ) {
     // The plane's tunnel for a packaged page; otherwise this page's own server, told which host
     // a token is for, and shown the pass a login renews.
     const via = fetch ?? serverFetch(hostFingerprint);
-    const key = deviceKey({ url: origin, hostFingerprint, signer, fetch: via });
+    const next = device.next && { next: device.next.signer, onNextKey: device.next.kept };
+    const key = deviceKey({ url: origin, hostFingerprint, signer, fetch: via, ...next });
     // The token the pass was last renewed with. A renewal the server refused leaves it, so the
     // next call asks again; one in flight is shared.
     let earned = "";
@@ -252,9 +264,7 @@ export class Host {
   /** Write this device's pick on its own row (`PUT /display/clients/{fingerprint}`). A refusal
    *  throws the host's sentence: `screen_choice_not_granted` without the screen grant. */
   async setScreen(pick: ScreenPick): Promise<void> {
-    const der = Uint8Array.from(atob(await this.signer.spki()), (c) => c.charCodeAt(0));
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", der));
-    const fp = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+    const fp = this.device.fingerprint ?? (await fingerprintOf(this.signer));
     const res = await this.send("PUT", `/api/v1/display/clients/${fp}`, JSON.stringify(pick), "application/json");
     if (!res.ok) throw new Error(await refusal(res, words.error_mgmt_refused({ code: res.status })));
   }
@@ -340,4 +350,11 @@ function translate(operation: string, e: unknown): Error {
 function unwrap(e: unknown): unknown {
   const inner = (e as { cause?: unknown } | null)?.cause;
   return inner ?? e;
+}
+
+/** The SHA-256 of a signer's SPKI, hex: the fingerprint a host keeps a device under. */
+export async function fingerprintOf(signer: Signer): Promise<string> {
+  const der = Uint8Array.from(atob(await signer.spki()), (c) => c.charCodeAt(0));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", der));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }

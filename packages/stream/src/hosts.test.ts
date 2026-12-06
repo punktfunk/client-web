@@ -20,18 +20,18 @@ test("a host never connected to can still be renamed", () => {
   assert.equal(hosts.list().find((h) => h.origin === origin)?.label, undefined);
 });
 
-test("unpairing drops the host's pins, and keeps its name", () => {
+test("unpairing drops the host's pins and this browser's key choice, and keeps its name", () => {
   store.clear();
   const origin = "https://192.168.1.25:47990";
   const keys = { browser: "aa".repeat(32), mldsa: "bb".repeat(32) };
   hosts.remember(origin, { fingerprint: "cc".repeat(32), label: "Desk", next: keys });
   assert.deepEqual(hosts.pin(origin), { fingerprint: "cc".repeat(32), next: keys, keys: undefined });
   // `undefined` clears a field: a live session moves the pending keys to confirmed.
-  hosts.remember(origin, { keys, next: undefined });
+  hosts.remember(origin, { keys, next: undefined, deviceKey: "v2", deviceName: "dd".repeat(32) });
   assert.deepEqual(hosts.pin(origin), { fingerprint: "cc".repeat(32), next: undefined, keys });
 
   hosts.unpair(origin);
   assert.equal(hosts.pin(origin), null);
-  const { label, next, keys: kept } = hosts.all()[origin]!;
-  assert.deepEqual({ label, next, kept }, { label: "Desk", next: undefined, kept: undefined });
+  const { label, deviceKey, deviceName, next, keys: kept } = hosts.all()[origin]!;
+  assert.deepEqual({ label, deviceKey, deviceName, next, kept }, { label: "Desk", deviceKey: undefined, deviceName: undefined, next: undefined, kept: undefined });
 });

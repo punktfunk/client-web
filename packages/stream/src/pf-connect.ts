@@ -375,6 +375,12 @@ export interface KnownHost {
   next?: HostKeys | undefined;
   /** The later keys, confirmed: from here on only they vouch for this host's plane. */
   keys?: HostKeys | undefined;
+  /** `v2`: this browser signs for this host with its P-384 or ML-DSA-87 device key. Absent: with
+   *  its P-256 one, which a host before 0.49 pairs. */
+  deviceKey?: "v2" | undefined;
+  /** The fingerprint the host keeps this browser under once it moved from its P-256 key: still
+   *  that key's. Absent: the signing key's own. */
+  deviceName?: string | undefined;
   seen?: number;
 }
 
@@ -446,6 +452,8 @@ export const hosts = {
     delete h.fingerprint;
     delete h.next;
     delete h.keys;
+    delete h.deviceKey;
+    delete h.deviceName;
     save(all);
   },
   /** Most recently used first: the list the picker shows. */

@@ -16,7 +16,7 @@
 
 import { chipText, updateNotice } from "./access.ts";
 import type { PunktfunkModule } from "./emscripten.ts";
-import { DeviceRefused, Host, type LibraryEntry, VersionSkew } from "./host.ts";
+import { DeviceRefused, fingerprintOf, Host, type LibraryEntry, VersionSkew } from "./host.ts";
 import * as pf from "./pf-connect.ts";
 import { type Decodable, decodableCodecs, decodeSupported, hdrDisplay, planeBackend, VideoPipe, webgpuUsable } from "./video.ts";
 import { InputPipe, playRumble } from "./input.ts";
@@ -759,10 +759,14 @@ export class Engine {
     this.bindKey(hash);
   }
 
-  /** Load the device key bound to `hash`; `onDeviceReady` or `onDeviceFailed` answers. */
+  /** Load the device key bound to `hash`; `onDeviceReady` or `onDeviceFailed` answers. A paired
+   *  host's record names the key; an unpaired host from 0.49 on pairs the v2 key. */
   private bindKey(hash: string): void {
     this.boundHash = hash;
     this.keyEpoch = this.epoch;
+    const h = this.origin ? pf.hosts.all()[this.origin] : undefined;
+    const v2 = h?.fingerprint ? h.deviceKey === "v2" : !!this.plane?.browser_cert_der;
+    this.mod.__pfKeySlot = v2 ? "device-v2" : "device";
     withStr(this.mod, [hash], (p) => this.mod._pf_device_init(p));
   }
 
@@ -1143,8 +1147,15 @@ export class Engine {
   /** A request for access was approved: the host is pinned as a PIN pairing pins it, from its
    *  attested identity. */
   private async pinApproved(origin: string): Promise<void> {
-    const pin = this.plane ? await pf.pairedPin(this.plane) : null;
+    const pin = this.plane ? await this.pairedPin(this.plane) : null;
     if (pin) pf.hosts.remember(origin, pin);
+  }
+
+  /** What pairing stores: the host's pin, and which device key the host now knows. */
+  private async pairedPin(plane: pf.Plane): Promise<pf.KnownHost | null> {
+    const pin = await pf.pairedPin(plane);
+    const v2 = this.mod.__pfKeySlot === "device-v2";
+    return pin && { ...pin, deviceKey: v2 ? "v2" : undefined, deviceName: undefined };
   }
 
   /** The device key could not be loaded or made, so nothing can sign for this browser. An older
@@ -1266,7 +1277,14 @@ export class Engine {
    * streaming possible.
    */
   private checkHost(origin: string, fingerprint: string, device: NonNullable<PunktfunkModule["__pfDevice"]>): void {
-    const host = new Host(origin, fingerprint, device, this.tunnel ?? undefined);
+    const record = pf.hosts.all()[origin];
+    // A host from 0.49 on takes the v2 key in place of the P-256 one this browser paired with.
+    const v2 = this.mod.__pfNextDevice;
+    const next = v2 && this.plane?.browser_cert_der && !record?.deviceKey
+      ? { signer: v2, kept: () => this.keptNextKey(origin, device) }
+      : undefined;
+    const at = { fingerprint: record?.deviceName, next };
+    const host = new Host(origin, fingerprint, device, this.tunnel ?? undefined, at);
     this.host = host;
     void host.info().then(
       (h) => {
@@ -1275,6 +1293,17 @@ export class Engine {
       },
       (e: unknown) => this.settle(host, origin, e),
     );
+  }
+
+  /**
+   * The host keeps the v2 key as this browser's next one, under the P-256 key's fingerprint.
+   * The next dial binds the v2 key, and its first signature retires the P-256 one there.
+   */
+  private keptNextKey(origin: string, paired: NonNullable<PunktfunkModule["__pfDevice"]>): void {
+    void fingerprintOf(paired).then((deviceName) => {
+      pf.hosts.remember(origin, { deviceKey: "v2", deviceName });
+      if (this.origin === origin) this.boundHash = null;
+    });
   }
 
   /** `ready` once the management API has answered for this connection, or what it refused. */
@@ -1406,7 +1435,7 @@ export class Engine {
       this.settled = true;
       // The fingerprint stored is the long-lived identity's, not the plane's throwaway
       // certificate, which is replaced every twelve days.
-      void pf.pairedPin(this.plane).then((pin) => {
+      void this.pairedPin(this.plane).then((pin) => {
         // Kept even if the page has moved on: the host has stored this device by now.
         if (pin) pf.hosts.remember(origin, pin);
         if (this.origin === origin) this.set({ kind: "paired", origin });
