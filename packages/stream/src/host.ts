@@ -308,16 +308,10 @@ export function statusOf(e: unknown): number | undefined {
   return (e as { response?: { status?: number } } | null)?.response?.status;
 }
 
-/** `e` is the host's 404 for a profile it no longer holds (`profile_unknown`). The generated
- *  client keeps an unlisted status's body as its error's description. */
+/** `e` is the host's 404 for a profile it no longer holds (`profile_unknown`). The route
+ *  documents that 404, so the SDK's typed error carries the decoded body as its `cause`. */
 function profileGone(e: unknown): boolean {
-  if (statusOf(e) !== 404) return false;
-  try {
-    const body = (e as { reason?: { description?: string } }).reason?.description ?? "";
-    return (JSON.parse(body) as { code?: unknown } | null)?.code === "profile_unknown";
-  } catch {
-    return false;
-  }
+  return statusOf(e) === 404 && (e as { cause?: { code?: unknown } | null }).cause?.code === "profile_unknown";
 }
 
 /** The host's sentence for a refusal, when its body carries one, else `fallback`: its message
@@ -346,8 +340,10 @@ function translate(operation: string, e: unknown): Error {
 }
 
 /** `Effect.runPromise` rejects with the failure wrapped in a `FiberFailure`; the cause is what
- *  the app wants. */
+ *  the app wants. An error that carries the host's response is the failure itself: its `cause`
+ *  is the decoded body. */
 function unwrap(e: unknown): unknown {
+  if (statusOf(e) !== undefined) return e;
   const inner = (e as { cause?: unknown } | null)?.cause;
   return inner ?? e;
 }
