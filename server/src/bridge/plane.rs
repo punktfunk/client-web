@@ -2,9 +2,9 @@
 
 use anyhow::{Context, Result};
 use punktfunk_core::provenance::CLIENT_ADDR_HEADER;
+use punktfunk_core::tls::{pinned_builder, PinVerify};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use wtransport::endpoint::ConnectOptions;
-use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Connection, Endpoint};
 
 /// The plane the page fetched and verified: the bridge dials exactly this and fetches nothing.
@@ -20,7 +20,8 @@ pub struct Target {
 }
 
 /// `https://<addr>:<port>/pf2`, pinned to `hash`. One endpoint per dial: wtransport binds the
-/// certificate check to the endpoint, and each session pins its own hash.
+/// certificate check to the endpoint, and each session pins its own hash. The check is the native
+/// clients' pin, which takes the plane's P-384 certificate; wtransport's own takes P-256 alone.
 pub async fn dial(t: &Target) -> Result<Connection> {
     let to = tokio::net::lookup_host(format!("{}:{}", t.addr, t.port))
         .await?
@@ -30,10 +31,12 @@ pub async fn dial(t: &Target) -> Result<Connection> {
         SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
+    let mut tls = pinned_builder(PinVerify::new(Some(t.hash)))?.with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
     let endpoint = Endpoint::client(
         ClientConfig::builder()
             .with_bind_address(SocketAddr::new(any, 0))
-            .with_server_certificate_hashes([Sha256Digest::new(t.hash)])
+            .with_custom_tls(tls)
             .build(),
     )?;
     let mut opts = ConnectOptions::builder(format!("https://{to}/pf2"))

@@ -178,6 +178,17 @@ export interface PunktfunkModule {
     spki(): Promise<string>;
     sign(message: Uint8Array): Promise<Uint8Array>;
   };
+  /** Where `pf_device_init` takes the key from: `device`, the P-256 key a host before 0.49
+   *  pairs, or `device-v2`, the P-384 or ML-DSA-87 key. The engine sets it before each init. */
+  __pfKeySlot?: "device" | "device-v2";
+  /** The v2 key, made on first use, beside a P-256 `__pfDevice`: what a host from 0.49 on moves
+   *  this browser to. Absent when `__pfDevice` is the v2 key. */
+  __pfNextDevice?:
+    | {
+        spki(): Promise<string>;
+        sign(message: Uint8Array): Promise<Uint8Array>;
+      }
+    | undefined;
   /** The console's canvas (`EngineOptions.uiCanvas`), where `pf_gl_setup` brings up WebGL2. */
   __pfUiCanvas?: HTMLCanvasElement;
   /** The device key is loaded and Rust holds its SPKI. Dial now, not before. */

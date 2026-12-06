@@ -11,9 +11,18 @@
 //
 // The declarations for `mergeInto`, `Module`, `HEAPU8` and friends are in `emscripten.d.ts`.
 
+interface PfSigner {
+  spki(): Promise<string>;
+  sign(message: Uint8Array): Promise<Uint8Array>;
+}
+
 interface PfCred {
+  keys: Record<string, CryptoKeyPair>;
   key: CryptoKeyPair | null;
-  load(): Promise<CryptoKeyPair>;
+  load(slot: string): Promise<CryptoKeyPair>;
+  generate(slot: string): Promise<CryptoKeyPair>;
+  params(key: CryptoKey): AlgorithmIdentifier | EcdsaParams;
+  signer(slot: string): PfSigner;
   db(): Promise<IDBDatabase>;
 }
 
@@ -90,21 +99,26 @@ mergeInto(LibraryManager.library, {
 
   // --- the device credential --------------------------------------------------------------
   //
-  // A browser has no client certificate, so its identity is a WebCrypto P-256 keypair kept in
+  // A browser has no client certificate, so its identity is a WebCrypto keypair kept in
   // IndexedDB with `extractable: false` — a script that reads the store gets a handle that can
   // sign but cannot be copied out, and not even this file can read the private half. Rust holds
   // the public SPKI and decides what to sign; everything below is key storage and the two format
   // conversions WebCrypto forces (`r || s` here, DER on the wire — Rust converts).
+  //
+  // Two slots: `device`, the P-256 key a host before 0.49 pairs, and `device-v2`, ML-DSA-87
+  // where this browser's WebCrypto has it and P-384 elsewhere. The engine picks one per host.
   $pfCred: {
+    keys: {},
+    // The key `pf_device_init` bound, which `pf_device_sign` signs with.
     key: null,
 
-    // The one keypair, generated on first use and reused forever after. A new key is a new device
-    // as far as the host is concerned, so losing it means pairing again.
-    load: function (): Promise<CryptoKeyPair> {
-      if (pfCred.key) return Promise.resolve(pfCred.key);
+    // A slot's keypair, generated on first use and reused forever after. A new key is a new
+    // device as far as the host is concerned, so losing it means pairing again.
+    load: function (slot: string): Promise<CryptoKeyPair> {
+      if (pfCred.keys[slot]) return Promise.resolve(pfCred.keys[slot]);
       return pfCred.db().then(function (db) {
         return new Promise<CryptoKeyPair | undefined>(function (resolve, reject) {
-          const tx = db.transaction("keys", "readonly").objectStore("keys").get("device");
+          const tx = db.transaction("keys", "readonly").objectStore("keys").get(slot);
           tx.onsuccess = function () {
             resolve(tx.result as CryptoKeyPair | undefined);
           };
@@ -113,26 +127,72 @@ mergeInto(LibraryManager.library, {
           };
         }).then(function (found) {
           if (found) {
-            pfCred.key = found;
+            pfCred.keys[slot] = found;
             return found;
           }
-          return crypto.subtle
-            .generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])
-            .then(function (pair) {
-              return new Promise<CryptoKeyPair>(function (resolve, reject) {
-                const tx = db.transaction("keys", "readwrite");
-                tx.objectStore("keys").put(pair, "device");
-                tx.oncomplete = function () {
-                  pfCred.key = pair as CryptoKeyPair;
-                  resolve(pair as CryptoKeyPair);
-                };
-                tx.onerror = function () {
-                  reject(tx.error);
-                };
-              });
+          return pfCred.generate(slot).then(function (pair) {
+            return new Promise<CryptoKeyPair>(function (resolve, reject) {
+              const tx = db.transaction("keys", "readwrite");
+              tx.objectStore("keys").put(pair, slot);
+              tx.oncomplete = function () {
+                pfCred.keys[slot] = pair;
+                resolve(pair);
+              };
+              tx.onerror = function () {
+                reject(tx.error);
+              };
             });
+          });
         });
       });
+    },
+
+    generate: function (slot: string): Promise<CryptoKeyPair> {
+      const usages: KeyUsage[] = ["sign", "verify"];
+      const ecdsa = function (namedCurve: string) {
+        return crypto.subtle.generateKey({ name: "ECDSA", namedCurve: namedCurve }, false, usages) as Promise<CryptoKeyPair>;
+      };
+      if (slot === "device") return ecdsa("P-256");
+      return (crypto.subtle.generateKey({ name: "ML-DSA-87" }, false, usages) as Promise<CryptoKeyPair>).catch(
+        function () {
+          return ecdsa("P-384");
+        },
+      );
+    },
+
+    // What WebCrypto signs with for this key. ECDSA hashes as the host verifies each curve.
+    params: function (key: CryptoKey): AlgorithmIdentifier | EcdsaParams {
+      const alg = key.algorithm as EcKeyAlgorithm;
+      if (alg.name !== "ECDSA") return { name: alg.name };
+      return { name: "ECDSA", hash: alg.namedCurve === "P-384" ? "SHA-384" : "SHA-256" };
+    },
+
+    // Signing for messages the PAGE composes, not only the ones Rust is waiting on: the page gets
+    // the two operations it needs and nothing more. This hands over the ability to sign, never
+    // the key.
+    signer: function (slot: string): PfSigner {
+      return {
+        spki: function () {
+          return pfCred
+            .load(slot)
+            .then(function (pair) {
+              return crypto.subtle.exportKey("spki", pair.publicKey);
+            })
+            .then(function (spki) {
+              return btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(spki))));
+            });
+        },
+        sign: function (message: Uint8Array) {
+          return pfCred
+            .load(slot)
+            .then(function (pair) {
+              return crypto.subtle.sign(pfCred.params(pair.privateKey), pair.privateKey, new Uint8Array(message));
+            })
+            .then(function (sig) {
+              return new Uint8Array(sig);
+            });
+        },
+      };
     },
 
     db: function (): Promise<IDBDatabase> {
@@ -151,13 +211,15 @@ mergeInto(LibraryManager.library, {
     },
   },
 
-  // Load or mint the device key and hand Rust its SPKI plus this connection's certificate hash.
-  // Both are needed before anything can be signed: the hash is the channel binding.
+  // Load or mint the device key in `Module.__pfKeySlot` and hand Rust its SPKI plus this
+  // connection's certificate hash. Both are needed before anything can be signed: the hash is the
+  // channel binding.
   pf_device_init__deps: ["$pfCred", "$UTF8ToString"],
   pf_device_init: function (hashPtr: number): number {
     const hex = UTF8ToString(hashPtr);
+    const slot = Module.__pfKeySlot || "device";
     pfCred
-      .load()
+      .load(slot)
       .then(function (pair) {
         return crypto.subtle.exportKey("spki", pair.publicKey).then(function (spki) {
           const s = new Uint8Array(spki);
@@ -168,22 +230,9 @@ mergeInto(LibraryManager.library, {
           HEAPU8.set(hash, p + s.length);
           Module._pf_device_set(p, s.length, p + s.length);
           _free(p);
-          // The management API needs signatures over messages the PAGE composes, not only the
-          // ones Rust is waiting on, so the page gets the two operations it needs and nothing
-          // more. `pfCred.key.privateKey` is non-extractable: this hands over the ability to
-          // sign, never the key.
-          Module.__pfDevice = {
-            spki: function () {
-              return Promise.resolve(btoa(String.fromCharCode.apply(null, Array.from(s))));
-            },
-            sign: function (message: Uint8Array) {
-              return crypto.subtle
-                .sign({ name: "ECDSA", hash: "SHA-256" }, pfCred.key!.privateKey, new Uint8Array(message))
-                .then(function (sig) {
-                  return new Uint8Array(sig);
-                });
-            },
-          };
+          pfCred.key = pair;
+          Module.__pfDevice = pfCred.signer(slot);
+          Module.__pfNextDevice = slot === "device" ? pfCred.signer("device-v2") : undefined;
           if (Module.__pfOnDeviceReady) Module.__pfOnDeviceReady();
         });
       })
@@ -194,8 +243,8 @@ mergeInto(LibraryManager.library, {
     return 1;
   },
 
-  // Sign whatever Rust is currently waiting on. WebCrypto returns raw `r || s`; Rust wraps it as
-  // DER, which is the only shape the host's verifier accepts.
+  // Sign whatever Rust is currently waiting on, with the bound key. ECDSA in WebCrypto is raw
+  // `r || s`, which Rust wraps as DER for the host; an ML-DSA-87 signature crosses as it is.
   pf_device_sign__deps: ["$pfCred"],
   pf_device_sign: function (): number {
     const ptr = Module._pf_cred_sign_ptr();
@@ -203,7 +252,7 @@ mergeInto(LibraryManager.library, {
     if (!ptr || !len || !pfCred.key) return 0;
     const msg = HEAPU8.slice(ptr, ptr + len);
     crypto.subtle
-      .sign({ name: "ECDSA", hash: "SHA-256" }, pfCred.key.privateKey, msg)
+      .sign(pfCred.params(pfCred.key.privateKey), pfCred.key.privateKey, msg)
       .then(function (sig) {
         const raw = new Uint8Array(sig);
         const p = _malloc(raw.length);

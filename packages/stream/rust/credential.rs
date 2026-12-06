@@ -1,8 +1,8 @@
 //! The browser's device credential: pairing with a WebCrypto key, and proving it afterwards.
 //!
 //! A browser presents no client certificate, so the identity mTLS gave every other client has to
-//! come from somewhere else. The page generates a **non-extractable** P-256 keypair and keeps it
-//! in IndexedDB; this module never sees the private half — it holds the SPKI, whose SHA-256 is
+//! come from somewhere else. The page generates a **non-extractable** keypair (P-256, P-384 or
+//! ML-DSA-87) and keeps it in IndexedDB; this module never sees the private half — it holds the SPKI, whose SHA-256 is
 //! the fingerprint the host stores, and asks the page to sign when a signature is needed.
 //!
 //! Both flows live here because both are the same key. Pairing is SPAKE2 role A against the PIN,
@@ -186,11 +186,12 @@ pub fn on_challenge(nonce: &[u8; 32]) {
     });
 }
 
-/// The page's raw `r || s` signature over [`signing_message`], as an `AuthResponse` frame.
+/// The page's WebCrypto signature over [`signing_message`], as an `AuthResponse` frame.
 ///
 /// Returns `None` when nothing was waiting on a signature, so a page that calls this twice
-/// cannot put a second credential on the wire.
-pub fn auth_response(raw_sig: &[u8; 64]) -> Option<Vec<u8>> {
+/// cannot put a second credential on the wire, and for a signature no device key makes.
+pub fn auth_response(raw_sig: &[u8]) -> Option<Vec<u8>> {
+    let signature = crate::ecdsa::wire_signature(raw_sig)?;
     CRED.with(|c| {
         let mut c = c.borrow_mut();
         if c.phase != Cred::NeedsSignature {
@@ -201,7 +202,7 @@ pub fn auth_response(raw_sig: &[u8; 64]) -> Option<Vec<u8>> {
         Some(
             AuthResponse {
                 device_key: c.spki.clone(),
-                signature: crate::ecdsa::raw_to_der(raw_sig),
+                signature,
             }
             .encode_v2(),
         )
@@ -378,14 +379,26 @@ mod tests {
             "both sides must sign the same bytes"
         );
 
+        assert!(auth_response(&[7; 65]).is_none(), "no key signs 65 bytes");
         let sent = body::<AuthResponse>(&auth_response(&[7; 64]).unwrap());
         assert_eq!(sent.device_key, spki);
         assert_eq!(
-            crate::ecdsa::der_to_raw(&sent.signature),
-            Some([7u8; 64]),
+            crate::ecdsa::der_to_raw(&sent.signature, 32),
+            Some(vec![7u8; 64]),
             "the host reads DER, WebCrypto writes raw"
         );
         assert!(signing_message().is_empty());
         assert!(auth_response(&[7; 64]).is_none(), "spent");
+    }
+
+    /// An ML-DSA-87 key and signature fit the frame whole, and the signature crosses as it is.
+    #[test]
+    fn an_mldsa87_response_fits_its_frame() {
+        let spki = vec![0x30; 2614];
+        load(&spki, [0x42; 32]);
+        on_challenge(&[0x99; 32]);
+        let frame = auth_response(&[7; 4627]).unwrap();
+        let sent = body::<AuthResponse>(&frame);
+        assert_eq!((sent.device_key, sent.signature), (spki, vec![7; 4627]));
     }
 }

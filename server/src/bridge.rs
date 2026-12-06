@@ -497,10 +497,16 @@ mod tests {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
 
-    /// A plane on loopback: its endpoint, port and certificate hash.
+    /// A plane on loopback, on an ECDSA P-384 certificate as a host's: its endpoint, port and
+    /// certificate hash.
     fn plane() -> (Endpoint<Server>, u16, [u8; 32]) {
-        let identity = Identity::self_signed(["localhost"]).unwrap();
-        let hash = *identity.certificate_chain().as_slice()[0].hash().as_ref();
+        use wtransport::tls::{Certificate, CertificateChain, PrivateKey};
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+        let leaf = Certificate::from_der(params.self_signed(&key).unwrap().der().to_vec()).unwrap();
+        let hash = *leaf.hash().as_ref();
+        let key = PrivateKey::from_der_pkcs8(key.serialize_der());
+        let identity = Identity::new(CertificateChain::single(leaf), key);
         let server = Endpoint::server(
             ServerConfig::builder()
                 .with_bind_address("127.0.0.1:0".parse().unwrap())

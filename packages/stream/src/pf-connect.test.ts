@@ -6,20 +6,30 @@
 //
 // Imported as `.ts`, not `.js`: node runs this file by stripping types, so the specifier has
 // to name a file that exists on disk. Nothing is built to run the tests.
-// The vector below came from `webtransport::attest` on a freshly minted host identity. It is a
-// public certificate and a signature over a fixed hash — nothing secret, and nothing that
-// authorises anything.
+// The vectors came from `webtransport::attest` on freshly minted host identities: one from a host
+// before 0.49, one from a 0.49 host with its browser key and ML-DSA-87 identity. They are public
+// certificates and signatures over a fixed hash — nothing secret, and nothing that authorises
+// anything.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { useEnglish } from "./words.testing.ts";
-import { verify, hostFingerprint, reach, reachWhy, type Plane } from "./pf-connect.ts";
+import { verify, hostFingerprint, pairedPin, reach, reachWhy, type HostKeys, type Plane } from "./pf-connect.ts";
 
 useEnglish();
 
-// A full `Plane`, as the route publishes one; the two attestation fields are the ones under
-// test. Narrowed to `Required` so the test can read them without a null check on every line.
-const VECTOR: Required<Plane> = {
+/** A 0.49 host's plane, every field set. The server's proof tests read the same file. */
+const LATER = {
+  port: 9778,
+  expires_at: 4102444800,
+  allow_pooling: false,
+  ...JSON.parse(readFileSync(new URL("./plane-attestation-vectors.json", import.meta.url), "utf8")),
+} as Required<Plane>;
+
+// A full `Plane` from a host before 0.49, as the route publishes one; the two attestation fields
+// are the ones under test.
+const VECTOR: Plane & { cert_hash_sig: string; host_cert_der: string } = {
   port: 9778,
   expires_at: 4102444800,
   allow_pooling: false,
@@ -34,12 +44,12 @@ test("a real host's attestation verifies", async () => {
   const fp = await hostFingerprint(VECTOR);
   assert.ok(fp, "the vector carries a certificate");
   assert.equal(fp.length, 64, "a SHA-256 in hex");
-  assert.equal(await verify(VECTOR, fp), true);
+  assert.equal(await verify(VECTOR, { fingerprint: fp }), undefined, "no later keys to pin");
 });
 
 test("a host that is not the one paired with is refused", async () => {
   await assert.rejects(
-    () => verify(VECTOR, "0".repeat(64)),
+    () => verify(VECTOR, { fingerprint: "0".repeat(64) }),
     /not the host that was paired with/i,
   );
 });
@@ -49,22 +59,101 @@ test("the signature must be over this hash, by this key", async () => {
 
   // A different hash: the certificate is still ours, the signature no longer names it.
   await assert.rejects(
-    () => verify({ ...VECTOR, cert_hash_sha256: "ab".repeat(32) }, fp),
+    () => verify({ ...VECTOR, cert_hash_sha256: "ab".repeat(32) }, { fingerprint: fp }),
     /does not verify/i,
   );
 
   // A bent signature. `atob`-clean, structurally valid, wrong.
   const bent = VECTOR.cert_hash_sig.slice(0, -2) + (VECTOR.cert_hash_sig.endsWith("00") ? "01" : "00");
-  await assert.rejects(() => verify({ ...VECTOR, cert_hash_sig: bent }, fp), /verify|signature/);
+  await assert.rejects(() => verify({ ...VECTOR, cert_hash_sig: bent }, { fingerprint: fp }), /verify|signature/);
 });
 
 test("an unattested host cannot be dialled by a paired browser", async () => {
   const fp = (await hostFingerprint(VECTOR))!;
   const { cert_hash_sig: _sig, host_cert_der: _der, ...unattested } = VECTOR;
   await assert.rejects(
-    () => verify(unattested, fp),
+    () => verify(unattested, { fingerprint: fp }),
     /published no attestation/i,
   );
+});
+
+/** One hex character changed: still well formed, no longer the signature. */
+const bend = (hex: string): string => hex.slice(0, -2) + (hex.endsWith("00") ? "01" : "00");
+
+/** The 0.49 plane's identity, and the later keys its rollover statement names. */
+const laterPin = async (): Promise<{ fingerprint: string; named: HostKeys }> => {
+  const named = await pairedPin(LATER);
+  assert.ok(named?.fingerprint && named.keys, "the vector's later keys hold");
+  return { fingerprint: named.fingerprint, named: named.keys };
+};
+
+/** Run `body` as a browser whose WebCrypto has no ML-DSA-87. */
+const withoutMlDsa = async (body: () => Promise<void>): Promise<void> => {
+  const subtle = crypto.subtle;
+  const real = subtle.importKey.bind(subtle);
+  Object.defineProperty(subtle, "importKey", {
+    configurable: true,
+    value: (...args: Parameters<SubtleCrypto["importKey"]>) =>
+      (args[2] as Algorithm).name === "ML-DSA-87"
+        ? Promise.reject(new DOMException("ML-DSA-87", "NotSupportedError"))
+        : real(...args),
+  });
+  try {
+    await body();
+  } finally {
+    Reflect.deleteProperty(subtle, "importKey");
+  }
+};
+
+test("a paired browser learns a 0.49 host's later keys from the identity it pinned", async () => {
+  const { fingerprint, named } = await laterPin();
+  assert.equal(named.browser.length, 64);
+  assert.deepEqual(await verify(LATER, { fingerprint }), named);
+
+  // The rollover statement is the P-256 identity's own: another signature in its place fails.
+  for (const [a, b] of [["rollover_sig", "cert_hash_sig"], ["browser_sig", "rollover_sig"]] as const) {
+    await assert.rejects(() => verify({ ...LATER, [a]: LATER[b], [b]: LATER[a] }, { fingerprint }), /does not verify/i);
+  }
+  await assert.rejects(() => verify({ ...LATER, mldsa_sig: bend(LATER.mldsa_sig) }, { fingerprint }), /does not verify/i);
+});
+
+test("pending later keys vouch alone, and the P-256 identity still vouches beside them", async () => {
+  const { fingerprint, named } = await laterPin();
+  const { cert_hash_sig: _sig, host_cert_der: _der, ...withoutIdentity } = LATER;
+  assert.deepEqual(await verify(withoutIdentity, { fingerprint, next: named }), named);
+  await assert.rejects(() => verify(withoutIdentity, { fingerprint }), /published no attestation/i);
+
+  // Other pending keys: the identity vouches, and its statement names the plane's.
+  const other = { browser: "00".repeat(32), mldsa: named.mldsa };
+  assert.deepEqual(await verify(LATER, { fingerprint, next: other }), named);
+});
+
+test("confirmed later keys alone vouch: the P-256 identity is no longer enough", async () => {
+  const { fingerprint, named } = await laterPin();
+  assert.deepEqual(await verify(LATER, { fingerprint, keys: named }), named);
+
+  const { browser_sig: _a, browser_cert_der: _b, mldsa_sig: _c, mldsa_cert_der: _d, rollover_sig: _e, ...identityOnly } = LATER;
+  await assert.rejects(() => verify(identityOnly, { fingerprint, keys: named }), /published no attestation/i);
+  const other = { browser: named.browser, mldsa: "00".repeat(32) };
+  await assert.rejects(() => verify(LATER, { fingerprint, keys: other }), /not the host that was paired with/i);
+  await assert.rejects(() => verify({ ...LATER, cert_hash_sha256: "ab".repeat(32) }, { fingerprint, keys: named }), /does not verify/i);
+});
+
+test("without ML-DSA-87 in WebCrypto, the P-384 browser key's signature is the one checked", async () => {
+  const { fingerprint, named } = await laterPin();
+  await withoutMlDsa(async () => {
+    assert.deepEqual(await verify(LATER, { fingerprint, keys: named }), named);
+    await assert.rejects(() => verify({ ...LATER, browser_sig: bend(LATER.browser_sig) }, { fingerprint, keys: named }), /does not verify/i);
+  });
+  // With it, the ML-DSA-87 signature is checked in its place.
+  assert.deepEqual(await verify({ ...LATER, browser_sig: bend(LATER.browser_sig) }, { fingerprint, keys: named }), named);
+});
+
+test("pairing pins the later keys only when they hold", async () => {
+  const { fingerprint, named } = await laterPin();
+  assert.deepEqual(await pairedPin(LATER), { fingerprint, keys: named, next: undefined });
+  assert.deepEqual(await pairedPin({ ...LATER, rollover_sig: LATER.cert_hash_sig }), { fingerprint });
+  assert.deepEqual(await pairedPin(VECTOR), { fingerprint: await hostFingerprint(VECTOR) });
 });
 
 test("originOf takes https anywhere and http only on loopback", async () => {

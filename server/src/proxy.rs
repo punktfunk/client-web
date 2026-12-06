@@ -346,7 +346,7 @@ async fn relay(
         false => match tokio::time::timeout(OPEN_BODY_TIME, to_bytes(body, OPEN_BODY)).await {
             Ok(Ok(bytes)) => Some(reqwest::Body::from(bytes)),
             Ok(Err(_)) => {
-                let why = "a request without a device token carries at most 4 KiB";
+                let why = "a request without a device token carries at most 16 KiB";
                 return api_error(StatusCode::PAYLOAD_TOO_LARGE, why);
             }
             Err(_) => {
@@ -439,8 +439,9 @@ async fn relay(
     }
 }
 
-/// What a request without a device token may carry: the device exchange's JSON is far less.
-const OPEN_BODY: usize = 4 << 10;
+/// What a request without a device token may carry. A device exchange on an ML-DSA-87 key, the
+/// largest, is about 10 KiB of JSON.
+const OPEN_BODY: usize = 16 << 10;
 /// How long that body may take. A trickled one would hold a connection for nothing.
 const OPEN_BODY_TIME: Duration = Duration::from_secs(10);
 /// The header the page names its paired host in, by identity fingerprint. Never forwarded.
@@ -962,11 +963,11 @@ mod tests {
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 200);
         }
 
-        // Without a token a request body stops at 4 KiB.
+        // Without a token a request body stops at 16 KiB.
         let big = Request::post("/h/desk/api/v1/auth/device/token")
             .header("pf-pass", &pass)
             .header("pf-host", crate::hosts::hex(&up.fp))
-            .body(Body::from(vec![b'x'; 5000]))
+            .body(Body::from(vec![b'x'; 17_000]))
             .unwrap();
         assert_eq!(app.oneshot(big).await.unwrap().status(), 413);
         assert_eq!(up.asked().len(), 70);
