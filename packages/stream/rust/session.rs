@@ -272,6 +272,8 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
             exclude_codecs: 0,
             // The page shows the mode it asks for; it renders at no scale above it.
             view: None,
+            // The page can't measure its glass and never sent a size: the host keeps none.
+            display_mm: punktfunk_core::quic::DisplaySize::Kept,
         });
     });
 }
