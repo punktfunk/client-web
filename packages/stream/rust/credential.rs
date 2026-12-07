@@ -226,6 +226,8 @@ pub fn pair_begin(pin: &str, name: &str) -> Option<Vec<u8>> {
                 name: name.to_string(),
                 spake_a,
                 device_key: c.spki.clone(),
+                // A browser moves its key over the token exchange, not a pairing.
+                rollover: None,
             }
             .encode_v2(),
         )
@@ -326,7 +328,10 @@ mod tests {
             .unwrap(),
         );
         assert!(pake::verify(&hc.client, &proof.confirm), "host accepts us");
-        on_pair_result(&PairResult { ok: true });
+        on_pair_result(&PairResult {
+            ok: true,
+            ..Default::default()
+        });
         assert_eq!(phase(), Cred::Paired);
     }
 
@@ -347,7 +352,10 @@ mod tests {
             "wrong PIN: no proof goes back"
         );
         assert_eq!(phase(), Cred::Failed);
-        on_pair_result(&PairResult { ok: true });
+        on_pair_result(&PairResult {
+            ok: true,
+            ..Default::default()
+        });
         assert_eq!(
             phase(),
             Cred::Failed,
@@ -360,7 +368,10 @@ mod tests {
     fn a_yes_without_the_ceremony_is_a_failure() {
         load(b"a device key", [0x42; 32]);
         pair_begin("1234", "Browser").unwrap();
-        on_pair_result(&PairResult { ok: true });
+        on_pair_result(&PairResult {
+            ok: true,
+            ..Default::default()
+        });
         assert_eq!(phase(), Cred::Failed);
     }
 
