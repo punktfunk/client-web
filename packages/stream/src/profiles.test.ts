@@ -91,6 +91,6 @@ test("a card says what its seat is doing", () => {
   assert.equal(profileNote(MIA), undefined);
   assert.equal(profileNote(row("x", "X", { seat: { state: "occupied", occupant: "Pixel" } })), "In use by Pixel");
   assert.equal(profileNote(row("x", "X", { seat: { state: "starting" } })), "Getting ready…");
-  assert.equal(profileNote(row("x", "X", { seat: { state: "ready", steam_sign_in: true } })), "Steam sign-in once");
+  assert.equal(profileNote(row("x", "X", { seat: { state: "ready", steam_sign_in: true } })), "Sign in to Steam on the first stream");
   assert.equal(initials("mia van  der berg"), "MV");
 });

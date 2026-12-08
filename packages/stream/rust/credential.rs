@@ -7,12 +7,15 @@
 //!
 //! Both flows live here because both are the same key. Pairing is SPAKE2 role A against the PIN,
 //! the identity being that fingerprint and the host's being the certificate hash the page had to
-//! pin to connect. Afterwards each session opens with a host nonce the page signs, bound to that
-//! same hash — see `design/web-client-implementation-plan.md` Phase 3.
+//! pin to connect. The request that starts it carries the key's signature over the SPAKE2 message,
+//! so a host re-pairs a browser it already knows only for the browser holding that key. Afterwards
+//! each session opens with a host nonce the page signs, bound to that same hash — see
+//! `design/web-client-implementation-plan.md` Phase 3.
 
 use punktfunk_core::quic::v2::msg::V2Message;
 use punktfunk_core::quic::{
-    auth_signed_message, pake, AuthResponse, PairChallenge, PairProof, PairRequest, PairResult,
+    auth_signed_message, pair_signed_message, pake, AuthResponse, PairChallenge, PairProof,
+    PairRequest, PairResult,
 };
 use std::cell::RefCell;
 
@@ -25,7 +28,8 @@ pub enum Cred {
     Empty,
     /// A key is loaded. Nothing in flight.
     Ready,
-    /// The host asked for a signature and [`signing_message`] is what to sign.
+    /// A signature is wanted and [`signing_message`] is what to sign: the host's session nonce,
+    /// or this device's own `PairRequest`.
     NeedsSignature,
     /// Pairing: `PairRequest` sent, waiting for the host's challenge.
     Pairing,
@@ -48,6 +52,9 @@ struct Credential {
     to_sign: Vec<u8>,
     /// SPAKE2 role A, live between `PairRequest` and `PairProof`.
     pake: Option<pake::PairingPake>,
+    /// The `PairRequest` waiting on its signature. While it is here, a signature is the pairing's
+    /// and never an `AuthResponse`.
+    pair_req: Option<PairRequest>,
     /// The host's confirmation checked out: it knows the PIN. Only then can a `PairResult` pair.
     host_proved: bool,
     phase: Cred,
@@ -188,13 +195,13 @@ pub fn on_challenge(nonce: &[u8; 32]) {
 
 /// The page's WebCrypto signature over [`signing_message`], as an `AuthResponse` frame.
 ///
-/// Returns `None` when nothing was waiting on a signature, so a page that calls this twice
-/// cannot put a second credential on the wire, and for a signature no device key makes.
+/// Returns `None` when nothing was waiting on a session signature, so a page that calls this
+/// twice cannot put a second credential on the wire, and for a signature no device key makes.
 pub fn auth_response(raw_sig: &[u8]) -> Option<Vec<u8>> {
     let signature = crate::ecdsa::wire_signature(raw_sig)?;
     CRED.with(|c| {
         let mut c = c.borrow_mut();
-        if c.phase != Cred::NeedsSignature {
+        if c.phase != Cred::NeedsSignature || c.pair_req.is_some() {
             return None;
         }
         c.to_sign.clear();
@@ -210,27 +217,45 @@ pub fn auth_response(raw_sig: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Start pairing: SPAKE2 role A over the PIN, bound to this device key and this connection's
-/// certificate. Returns the `PairRequest` frame to send, or `None` without a key.
-pub fn pair_begin(pin: &str, name: &str) -> Option<Vec<u8>> {
+/// certificate. Nothing is sent yet: the request waits in [`Cred::NeedsSignature`] for the page
+/// to sign it, and [`pair_request`] makes the frame. `false` without a key.
+pub fn pair_begin(pin: &str, name: &str) -> bool {
     CRED.with(|c| {
         let mut c = c.borrow_mut();
         if c.spki.is_empty() {
-            return None;
+            return false;
         }
         let (state, spake_a) = pake::start(true, pin, &c.fingerprint, &c.host_fp);
+        c.to_sign = pair_signed_message(&c.host_fp, &spake_a, name);
+        c.pair_req = Some(PairRequest {
+            name: name.to_string(),
+            spake_a,
+            device_key: c.spki.clone(),
+            // A browser moves its key over the token exchange, not a pairing.
+            rollover: None,
+            device_sig: Vec::new(),
+        });
         c.pake = Some(state);
         c.host_proved = false;
+        c.phase = Cred::NeedsSignature;
+        true
+    })
+}
+
+/// The page's WebCrypto signature over its own `PairRequest`, and that request as a frame to send.
+/// `None` when no pairing waits on a signature, and for a signature no device key makes.
+pub fn pair_request(raw_sig: &[u8]) -> Option<Vec<u8>> {
+    let signature = crate::ecdsa::wire_signature(raw_sig)?;
+    CRED.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.phase != Cred::NeedsSignature {
+            return None;
+        }
+        let mut req = c.pair_req.take()?;
+        req.device_sig = signature;
+        c.to_sign.clear();
         c.phase = Cred::Pairing;
-        Some(
-            PairRequest {
-                name: name.to_string(),
-                spake_a,
-                device_key: c.spki.clone(),
-                // A browser moves its key over the token exchange, not a pairing.
-                rollover: None,
-            }
-            .encode_v2(),
-        )
+        Some(req.encode_v2())
     })
 }
 
@@ -296,9 +321,16 @@ mod tests {
             c.spki = spki.to_vec();
             c.host_fp = host_fp;
             c.pake = None;
+            c.pair_req = None;
             c.to_sign.clear();
             c.phase = Cred::Ready;
         });
+    }
+
+    /// Pairing as "Browser" with `pin`, signed with a fixed P-256 signature: the request sent.
+    fn begin(pin: &str) -> PairRequest {
+        assert!(pair_begin(pin, "Browser"));
+        body::<PairRequest>(&pair_request(&[7; 64]).unwrap())
     }
 
     /// The whole ceremony against the host's own role B, so a divergence in either half shows up
@@ -309,7 +341,7 @@ mod tests {
         let host_fp = [0x42u8; 32];
         load(spki, host_fp);
 
-        let req = body::<PairRequest>(&pair_begin("1234", "Browser").unwrap());
+        let req = begin("1234");
         assert_eq!(
             req.device_key, spki,
             "the host derives our identity from this"
@@ -340,7 +372,7 @@ mod tests {
     #[test]
     fn a_bad_host_confirmation_is_never_answered() {
         load(b"a device key", [0x42; 32]);
-        let req = body::<PairRequest>(&pair_begin("1234", "Browser").unwrap());
+        let req = begin("1234");
         let (host, spake_b) = pake::start(false, "9999", &sha256(&req.device_key), &[0x42; 32]);
         let hc = host.finish(&req.spake_a).unwrap();
         assert!(
@@ -367,7 +399,7 @@ mod tests {
     #[test]
     fn a_yes_without_the_ceremony_is_a_failure() {
         load(b"a device key", [0x42; 32]);
-        pair_begin("1234", "Browser").unwrap();
+        begin("1234");
         on_pair_result(&PairResult {
             ok: true,
             ..Default::default()
@@ -400,6 +432,47 @@ mod tests {
         );
         assert!(signing_message().is_empty());
         assert!(auth_response(&[7; 64]).is_none(), "spent");
+    }
+
+    /// The pairing request is signed over the bytes the host checks, and only that signature
+    /// sends it: an `AuthResponse` can't spend it, and it can't be sent twice.
+    #[test]
+    fn a_pairing_request_carries_its_signature() {
+        let spki = b"a device key".as_slice();
+        load(spki, [0x42; 32]);
+        assert!(pair_begin("1234", "Browser"));
+        assert_eq!(phase(), Cred::NeedsSignature);
+        let signed = signing_message();
+        assert!(
+            auth_response(&[7; 64]).is_none(),
+            "a pairing signature is no session one"
+        );
+        assert!(pair_request(&[7; 65]).is_none(), "no key signs 65 bytes");
+
+        let req = body::<PairRequest>(&pair_request(&[7; 64]).unwrap());
+        assert_eq!(
+            signed,
+            pair_signed_message(&[0x42; 32], &req.spake_a, &req.name),
+            "both sides must sign the same bytes"
+        );
+        assert_eq!(
+            crate::ecdsa::der_to_raw(&req.device_sig, 32),
+            Some(vec![7u8; 64]),
+            "the host reads DER, WebCrypto writes raw"
+        );
+        assert_eq!((req.device_key.as_slice(), phase()), (spki, Cred::Pairing));
+        assert!(pair_request(&[7; 64]).is_none(), "spent");
+    }
+
+    /// A session challenge can't take over a pairing that waits on its signature.
+    #[test]
+    fn a_challenge_during_pairing_is_ignored() {
+        load(b"a device key", [0x42; 32]);
+        assert!(pair_begin("1234", "Browser"));
+        let signed = signing_message();
+        on_challenge(&[0x99; 32]);
+        assert_eq!(signing_message(), signed);
+        assert!(pair_request(&[7; 64]).is_some());
     }
 
     /// An ML-DSA-87 key and signature fit the frame whole, and the signature crosses as it is.

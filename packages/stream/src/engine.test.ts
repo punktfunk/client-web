@@ -301,7 +301,7 @@ test("a codec this browser can't decode gives way to another on offer, once each
   const live = engine.current as import("./engine.ts").EngineState;
   assert.equal(
     live.kind === "streaming" && live.stats.launchNotice,
-    "This browser can't decode HEVC, so the stream uses H.264, ignoring the Video codec setting",
+    "This browser can't decode HEVC, so the stream uses H.264 instead of the codec you picked.",
   );
 
   // H.264 fails too: nothing is left, and HEVC is not offered again.

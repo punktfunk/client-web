@@ -1,5 +1,5 @@
 // Which library this page asks a host for. `library-profile-vectors.json` is punktfunk's
-// `clients/shared/library-profile-vectors.json` at c82f6fbcc017cca6e6aa8aa7f00944c797518e53,
+// `clients/shared/library-profile-vectors.json` at 72a227b6423e,
 // copied verbatim; the Rust, Swift and Kotlin twins replay the same file. Replayed through the
 // real `Host`, so the paths are the ones the generated client asks.
 
