@@ -228,6 +228,7 @@ pub fn pair_begin(pin: &str, name: &str) -> Option<Vec<u8>> {
                 device_key: c.spki.clone(),
                 // A browser moves its key over the token exchange, not a pairing.
                 rollover: None,
+                device_sig: Vec::new(),
             }
             .encode_v2(),
         )

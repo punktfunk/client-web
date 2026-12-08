@@ -50,7 +50,7 @@ test("a real host's attestation verifies", async () => {
 test("a host that is not the one paired with is refused", async () => {
   await assert.rejects(
     () => verify(VECTOR, { fingerprint: "0".repeat(64) }),
-    /not the host that was paired with/i,
+    /isn't the host this browser paired with/i,
   );
 });
 
@@ -60,7 +60,7 @@ test("the signature must be over this hash, by this key", async () => {
   // A different hash: the certificate is still ours, the signature no longer names it.
   await assert.rejects(
     () => verify({ ...VECTOR, cert_hash_sha256: "ab".repeat(32) }, { fingerprint: fp }),
-    /does not verify/i,
+    /doesn't match its identity/i,
   );
 
   // A bent signature. `atob`-clean, structurally valid, wrong.
@@ -73,7 +73,7 @@ test("an unattested host cannot be dialled by a paired browser", async () => {
   const { cert_hash_sig: _sig, host_cert_der: _der, ...unattested } = VECTOR;
   await assert.rejects(
     () => verify(unattested, { fingerprint: fp }),
-    /published no attestation/i,
+    /doesn't prove its identity/i,
   );
 });
 
@@ -112,16 +112,16 @@ test("a paired browser learns a 0.49 host's later keys from the identity it pinn
 
   // The rollover statement is the P-256 identity's own: another signature in its place fails.
   for (const [a, b] of [["rollover_sig", "cert_hash_sig"], ["browser_sig", "rollover_sig"]] as const) {
-    await assert.rejects(() => verify({ ...LATER, [a]: LATER[b], [b]: LATER[a] }, { fingerprint }), /does not verify/i);
+    await assert.rejects(() => verify({ ...LATER, [a]: LATER[b], [b]: LATER[a] }, { fingerprint }), /doesn't match its identity/i);
   }
-  await assert.rejects(() => verify({ ...LATER, mldsa_sig: bend(LATER.mldsa_sig) }, { fingerprint }), /does not verify/i);
+  await assert.rejects(() => verify({ ...LATER, mldsa_sig: bend(LATER.mldsa_sig) }, { fingerprint }), /doesn't match its identity/i);
 });
 
 test("pending later keys vouch alone, and the P-256 identity still vouches beside them", async () => {
   const { fingerprint, named } = await laterPin();
   const { cert_hash_sig: _sig, host_cert_der: _der, ...withoutIdentity } = LATER;
   assert.deepEqual(await verify(withoutIdentity, { fingerprint, next: named }), named);
-  await assert.rejects(() => verify(withoutIdentity, { fingerprint }), /published no attestation/i);
+  await assert.rejects(() => verify(withoutIdentity, { fingerprint }), /doesn't prove its identity/i);
 
   // Other pending keys: the identity vouches, and its statement names the plane's.
   const other = { browser: "00".repeat(32), mldsa: named.mldsa };
@@ -133,17 +133,17 @@ test("confirmed later keys alone vouch: the P-256 identity is no longer enough",
   assert.deepEqual(await verify(LATER, { fingerprint, keys: named }), named);
 
   const { browser_sig: _a, browser_cert_der: _b, mldsa_sig: _c, mldsa_cert_der: _d, rollover_sig: _e, ...identityOnly } = LATER;
-  await assert.rejects(() => verify(identityOnly, { fingerprint, keys: named }), /published no attestation/i);
+  await assert.rejects(() => verify(identityOnly, { fingerprint, keys: named }), /doesn't prove its identity/i);
   const other = { browser: named.browser, mldsa: "00".repeat(32) };
-  await assert.rejects(() => verify(LATER, { fingerprint, keys: other }), /not the host that was paired with/i);
-  await assert.rejects(() => verify({ ...LATER, cert_hash_sha256: "ab".repeat(32) }, { fingerprint, keys: named }), /does not verify/i);
+  await assert.rejects(() => verify(LATER, { fingerprint, keys: other }), /isn't the host this browser paired with/i);
+  await assert.rejects(() => verify({ ...LATER, cert_hash_sha256: "ab".repeat(32) }, { fingerprint, keys: named }), /doesn't match its identity/i);
 });
 
 test("without ML-DSA-87 in WebCrypto, the P-384 browser key's signature is the one checked", async () => {
   const { fingerprint, named } = await laterPin();
   await withoutMlDsa(async () => {
     assert.deepEqual(await verify(LATER, { fingerprint, keys: named }), named);
-    await assert.rejects(() => verify({ ...LATER, browser_sig: bend(LATER.browser_sig) }, { fingerprint, keys: named }), /does not verify/i);
+    await assert.rejects(() => verify({ ...LATER, browser_sig: bend(LATER.browser_sig) }, { fingerprint, keys: named }), /doesn't match its identity/i);
   });
   // With it, the ML-DSA-87 signature is checked in its place.
   assert.deepEqual(await verify({ ...LATER, browser_sig: bend(LATER.browser_sig) }, { fingerprint, keys: named }), named);

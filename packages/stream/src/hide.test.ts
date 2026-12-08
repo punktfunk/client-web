@@ -1,5 +1,5 @@
 // `hide-for-me-vectors.json` is punktfunk's `clients/shared/hide-for-me-vectors.json` at
-// 7ff5eeeedcd8c3fad7be45ab57ca7023dced9259, copied verbatim; the Rust, Swift and Kotlin twins
+// 72a227b6423ee1ced2ec09eca1433465015b1420, copied verbatim; the Rust, Swift and Kotlin twins
 // replay the same file. Every section runs here.
 
 import { test } from "node:test";
@@ -61,9 +61,9 @@ test("each outcome reads as one line, and the host's sentence stands as it came"
   const refused = { kind: "refused", said: "This device can't change this profile." } as const;
   assert.equal(hideNotice(refused, true, "Dota 2", "Kid"), "This device can't change this profile.");
   assert.equal(hideNotice({ kind: "done" }, true, "Dota 2", "Kid"), "Dota 2 is hidden for Kid");
-  assert.equal(hideNotice({ kind: "done" }, false, "Dota 2", "Kid"), "Dota 2 is back for Kid");
+  assert.equal(hideNotice({ kind: "done" }, false, "Dota 2", "Kid"), "Dota 2 is back in Kid's library");
   assert.equal(hideNotice({ kind: "failed", why: "no answer" }, false, "Dota 2", "Kid"), "Couldn't show Dota 2 — no answer");
   // An operator's line with no code is never shown: the page words the failure.
   const uncoded = hideOutcome(404, JSON.stringify({ error: "this profile's library lists no such title" }));
-  assert.equal(hideNotice(uncoded, true, "Dota 2", "Kid"), "Couldn't hide Dota 2 — the host refused it (404)");
+  assert.equal(hideNotice(uncoded, true, "Dota 2", "Kid"), "Couldn't hide Dota 2 — the host refused the request (404)");
 });
