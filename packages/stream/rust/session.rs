@@ -588,8 +588,9 @@ unsafe fn utf8_arg(ptr: *const u8, len: u32) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_string)
 }
 
-/// The page has signed the host's nonce. Send the credential, and behind it the unlock the
-/// hello announced; the host answers with `ServerHello`.
+/// The page has signed what the credential waited on. A pairing's signature sends its
+/// `PairRequest`. A session's sends the credential, and behind it the unlock the hello
+/// announced; the host answers with `ServerHello`.
 ///
 /// The unlock goes here, not behind the hello: the host reads this response with a reader that
 /// drops any unlock in front of it, and opens a locked profile only for a device it knows.
@@ -603,6 +604,10 @@ pub unsafe extern "C" fn pf_cred_signed(sig: *const u8, len: u32) -> i32 {
     }
     // SAFETY: the caller guarantees `len` readable bytes, read here and not held.
     let raw = unsafe { std::slice::from_raw_parts(sig, len as usize) };
+    if let Some(request) = credential::pair_request(raw) {
+        send_frame(&request);
+        return 1;
+    }
     let Some(response) = credential::auth_response(raw) else {
         return 0;
     };
@@ -614,8 +619,9 @@ pub unsafe extern "C" fn pf_cred_signed(sig: *const u8, len: u32) -> i32 {
     1
 }
 
-/// Begin pairing with the PIN the host is showing. Ends this connection either way — the host
-/// closes after the ceremony, and the page reconnects to stream.
+/// Begin pairing with the PIN the host is showing. The request goes once the page has signed it
+/// ([`pf_cred_signed`]). Ends this connection either way — the host closes after the ceremony,
+/// and the page reconnects to stream.
 ///
 /// # Safety
 /// Both pointers must reference their stated number of readable UTF-8 bytes for the call.
@@ -637,11 +643,7 @@ pub unsafe extern "C" fn pf_pair_begin(
                 .into_owned(),
         )
     };
-    let Some(req) = credential::pair_begin(&pin, &name) else {
-        return 0;
-    };
-    send_frame(&req);
-    1
+    i32::from(credential::pair_begin(&pin, &name))
 }
 
 /// Control-stream bytes from the browser. Copied in, then parsed as frames complete.
