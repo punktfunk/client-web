@@ -66,18 +66,6 @@ export const bare = (origin: string): string => origin.replace(/^https:\/\//, ""
  *  boxes on one network can answer to the same hostname; only the person can tell them apart. */
 export const labelOf = (h: HostCard): string => h.label ?? h.name ?? bare(h.origin);
 
-/** How long ago, in the roughest unit that is still true. A host seen four days ago does not
- *  need the hour. */
-export function ago(at?: number): string {
-  if (!at) return "never connected";
-  const mins = (Date.now() - at) / 60000;
-  if (mins < 2) return "just now";
-  if (mins < 60) return `${Math.floor(mins)} min ago`;
-  if (mins < 60 * 24) return `${Math.floor(mins / 60)} h ago`;
-  if (mins < 60 * 24 * 7) return `${Math.floor(mins / 1440)} d ago`;
-  return new Date(at).toLocaleDateString();
-}
-
 /** A host card's tile, as `pf_client_core::host_status::Status::tile` has it: lit for a paired
  *  host that answers, grey for one that doesn't or hasn't yet, else an outline until it pairs. */
 export function tileOf(h: HostCard): "lit" | "asleep" | "outline" {
