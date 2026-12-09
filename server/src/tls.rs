@@ -150,8 +150,8 @@ fn self_signed(data: &Path, extra: &[String]) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((cert, key))
 }
 
-/// Write the private key, readable by its owner only. A key file left by an earlier version is
-/// tightened before the new bytes go in.
+/// Write the private key, readable by its owner only. An existing key file is tightened before the
+/// new bytes go in.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
     let mut opts = std::fs::OpenOptions::new();
