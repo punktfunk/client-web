@@ -75,6 +75,7 @@ export interface Words {
   ended_lost(): string;
   ended_closed(): string;
   ended_no_codec(p: { codec: string }): string;
+  ended_decode_failed(p: { codec: string }): string;
   pair_failed(): string;
   browser_overlay_carrier_ws(): string;
   browser_notice_no_hdr(): string;

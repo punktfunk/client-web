@@ -430,6 +430,16 @@ test("a codec this browser can't decode gives way to another on offer, once each
   assert.equal(offers.at(-1), 0x03);
 });
 
+test("a stream no plane can show ends naming its codec", () => {
+  const { engine } = engineIn("ready");
+  Object.assign(engine, { codecs: { mask: 0x03, tenBit: false } });
+  engine.startStream({ width: 1280, height: 720 });
+  const snapshot = () => ({ codec: 0x02, width: 0, height: 0, decoded: 0, dropped: 0, uploadMs: 0, backend: null });
+  Object.assign(engine, { video: { snapshot, close() {} } });
+  (engine as unknown as { undecodable(codec: number): void }).undecodable(0x07);
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("ended_decode_failed", { codec: "HEVC" }) });
+});
+
 test("only a 401 at sign-in reads as a forgotten pairing", async () => {
   const fetched = globalThis.fetch;
   const device = { spki: async () => "", sign: async () => new Uint8Array(64) };

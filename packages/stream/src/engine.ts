@@ -739,9 +739,10 @@ export class Engine {
     if (this.restart(true)) this.sdrNotice = true;
   }
 
-  /** The browser decodes the stream's codec under no acceleration. Another codec on offer takes
-   *  over, once per codec per stream the player starts. With none left the stream ends, naming
-   *  the last codec, and the title keeps running on the host, as on a Leave. */
+  /** The browser cannot show `codec`, one `CODEC_*` bit, or any codec when every bit is set (no
+   *  plane can be made). Another codec on offer takes over, once per codec per stream the player
+   *  starts. With none left the stream ends, naming the codec, and the title keeps running on the
+   *  host, as on a Leave. */
   private undecodable(codec: number): void {
     const origin = this.origin;
     if (!origin || (this.state.kind !== "streaming" && this.state.kind !== "starting")) return;
@@ -751,9 +752,13 @@ export class Engine {
       this.fellBackFrom = codec;
       return;
     }
+    const one = CODEC_NAME[codec];
+    const message = one
+      ? words.ended_no_codec({ codec: one })
+      : words.ended_decode_failed({ codec: CODEC_NAME[this.video?.snapshot().codec ?? 0] ?? "" });
     this.stopSession();
     // `error` before the close, so the close it answers with finds nothing left to report.
-    this.set({ kind: "error", origin, message: words.ended_no_codec({ codec: CODEC_NAME[codec] ?? "" }) });
+    this.set({ kind: "error", origin, message });
     this.mod._pf_wt_close?.();
   }
 

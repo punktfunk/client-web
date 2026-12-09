@@ -118,6 +118,7 @@ setWords(
     ended_lost: m.ended_lost,
     ended_closed: m.ended_closed,
     ended_no_codec: m.ended_no_codec,
+    ended_decode_failed: m.ended_decode_failed,
     pair_failed: m.pair_failed,
     browser_overlay_carrier_ws: m.browser_overlay_carrier_ws,
     browser_notice_no_hdr: m.browser_notice_no_hdr,
