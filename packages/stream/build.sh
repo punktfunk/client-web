@@ -40,22 +40,63 @@ command -v emcc >/dev/null || {
 # meet it halfway ends in `undefined symbol: __cpp_exception` from libstd instead. `EMCC_CFLAGS`
 # below is what puts Skia on Rust's side of that line.
 #
-# That archive is published, so a build downloads it (punktfunk's ci/skia-binaries.sh pins its
-# digest). A key nobody published 404s, skia-bindings then builds from source (30+ minutes), and
-# the result is packed into the cache below. A cached archive always wins, so rebuilds work offline.
+# That archive is published and pinned here by its SHA-256, the pin punktfunk's
+# ci/skia-binaries.sh holds too. A build downloads it into the cache and uses a cached copy only
+# when the digest matches; skia-bindings itself is pointed at that local file, never at a URL. A key
+# nobody published 404s, and skia-bindings then builds from source (30+ minutes). That build is
+# packed into `$cache/built/`, which later builds reuse. To publish it, pin its key and digest
+# here and in ci/skia-binaries.sh.
+skia_version="0.158.0"
 skia_key="92f4495fa0fd94959e3b-wasm32-unknown-emscripten-ganesh-gl-jpegd-jpege-pdf-textlayout"
+skia_sha="a64815c995701c7491f0d0492666b5c9557777da64ffbd9529681831ca05fd50"
 cache="${PF_SKIA_WASM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/punktfunk/skia-wasm}"
 archive="$cache/skia-binaries-$skia_key.tar.gz"
-# Match what rustc emits for this target. Applies to every emcc the build runs, which is what we
-# want here: Skia's objects and ours must agree about exceptions.
-export EMCC_CFLAGS="${EMCC_CFLAGS:-} -fwasm-exceptions"
+
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# A newer skia-bindings wants an archive nobody pinned.
+if ! grep -A1 '^name = "skia-bindings"$' "$here/Cargo.lock" | grep -qx "version = \"$skia_version\""; then
+  echo "Cargo.lock no longer resolves skia-bindings $skia_version: update skia_version, skia_key and skia_sha here and in ci/skia-binaries.sh" >&2
+  exit 1
+fi
+
+if [ -f "$archive" ] && [ "$(sha256 "$archive")" != "$skia_sha" ]; then
+  echo "$archive is not the pinned Skia archive; moved to $archive.rejected" >&2
+  mv "$archive" "$archive.rejected"
+fi
+if [ ! -f "$archive" ]; then
+  mkdir -p "$cache"
+  # Not inline in `${…:-…}`: the `}` of `{key}` would end the expansion there.
+  published="https://git.unom.io/api/packages/unom/generic/skia-binaries/$skia_version/skia-binaries-{key}.tar.gz"
+  url="${SKIA_BINARIES_URL:-$published}"
+  url="${url//\{key\}/$skia_key}"
+  echo "==> $url"
+  fetched=0
+  # `000` is what curl reports for a `file://` URL it read.
+  code="$(curl -sSL --retry 3 --retry-all-errors -o "$archive.part" -w '%{http_code}' "$url")" || fetched=$?
+  if [ "$fetched" -eq 0 ] && [ "$code" = 404 ]; then
+    rm -f "$archive.part"
+    echo "no Skia archive is published for this key; $cache/built or a source build supplies it" >&2
+  elif [ "$fetched" -eq 0 ] && { [ "$code" = 200 ] || [ "$code" = 000 ]; } &&
+    [ -f "$archive.part" ] && [ "$(sha256 "$archive.part")" = "$skia_sha" ]; then
+    mv "$archive.part" "$archive"
+  else
+    rm -f "$archive.part"
+    echo "couldn't fetch the pinned Skia archive from $url (curl $fetched, HTTP $code, want sha256 $skia_sha)" >&2
+    exit 1
+  fi
+fi
+# With no verified archive this names a file that exists only after an earlier source build.
 if [ -f "$archive" ]; then
   export SKIA_BINARIES_URL="file://$cache/skia-binaries-{key}.tar.gz"
 else
-  # Not inline in `${…:-…}`: the `}` of `{key}` would end the expansion there.
-  published='https://git.unom.io/api/packages/unom/generic/skia-binaries/0.158.0/skia-binaries-{key}.tar.gz'
-  export SKIA_BINARIES_URL="${SKIA_BINARIES_URL:-$published}"
+  export SKIA_BINARIES_URL="file://$cache/built/skia-binaries-{key}.tar.gz"
 fi
+# Match what rustc emits for this target. Applies to every emcc the build runs, which is what we
+# want here: Skia's objects and ours must agree about exceptions.
+export EMCC_CFLAGS="${EMCC_CFLAGS:-} -fwasm-exceptions"
 
 link=(
   # rustc drives `emcc`, not `em++`, so nothing pulls libc++ in — and Skia is C++. Without this
@@ -99,12 +140,13 @@ echo "==> cargo rustc (${profile})"
 cargo rustc --manifest-path "$here/Cargo.toml" --target wasm32-unknown-emscripten \
   ${cargo_profile[@]+"${cargo_profile[@]}"} -- "${link[@]}"
 
-# Pack what skia-bindings installed, so the next build needs no network. skia-bindings renames
+# Pack a Skia that was built from source, so the next build needs no network. skia-bindings renames
 # `lib*.wasm.a` to `lib*.a` on import, so the archive has to carry both spellings.
 built="$(ls -td "$target"/wasm32-unknown-emscripten/"$profile"/build/skia-bindings-*/out/skia 2>/dev/null | head -1)"
-if [ ! -f "$archive" ] && [ -n "$built" ]; then
-  echo "==> caching the Skia build as $archive"
-  mkdir -p "$cache"
+packed="$cache/built/skia-binaries-$(cat "$built/key.txt" 2>/dev/null || echo "$skia_key").tar.gz"
+if [ ! -f "$archive" ] && [ ! -f "$packed" ] && [ -n "$built" ]; then
+  echo "==> caching the Skia build as $packed"
+  mkdir -p "$cache/built"
   work="$(mktemp -d)"
   mkdir -p "$work/skia-binaries"
   cp "$built"/bindings.rs "$built"/key.txt "$built"/tag.txt "$built"/LICENSE_SKIA "$work/skia-binaries/" 2>/dev/null || true
@@ -113,9 +155,10 @@ if [ ! -f "$archive" ] && [ -n "$built" ]; then
     cp "$a" "$work/skia-binaries/"
     cp "$a" "$work/skia-binaries/$(basename "${a%.a}").wasm.a"
   done
-  tar czf "$archive.tmp" -C "$work" skia-binaries
-  mv "$archive.tmp" "$archive"
+  tar czf "$packed.tmp" -C "$work" skia-binaries
+  mv "$packed.tmp" "$packed"
   rm -rf "$work"
+  echo "    sha256 $(sha256 "$packed")"
 fi
 
 # --- The module ---------------------------------------------------------------------------

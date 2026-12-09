@@ -206,10 +206,12 @@ halfway ends in `undefined symbol: __cpp_exception` from libstd instead.
 
 So Skia is built with `EMCC_CFLAGS=-fwasm-exceptions`, and that archive is published on the
 [unom package registry](https://git.unom.io/unom/-/packages/generic/skia-binaries/0.158.0).
-`build.sh` downloads it and keeps a copy under `~/.cache/punktfunk/skia-wasm/`, so later builds
-work offline. A key nobody published — after a `skia-safe` bump — builds from source (30 minutes, under
-emsdk 4.0.9: skia-bindings 0.99's bindgen does not run under 6.x) and lands in the same cache; publish that archive and pin its digest in Punktfunk's
-`ci/skia-binaries.sh`, whose CI checks the same crates for wasm. If rust-skia ever ships a
+`build.sh` pins its SHA-256, the pin Punktfunk's `ci/skia-binaries.sh` holds too, downloads it and
+keeps a copy under `~/.cache/punktfunk/skia-wasm/`, so later builds work offline. A copy whose digest
+differs is set aside and fetched again. A key nobody published — after a `skia-safe` bump — builds
+from source (30 minutes, under emsdk 4.0.9: skia-bindings 0.99's bindgen does not run under 6.x)
+into `built/` beside it, which later builds reuse. Publish that archive and pin its key and digest
+in `build.sh` and in `ci/skia-binaries.sh`, whose CI checks the same crates for wasm. If rust-skia ever ships a
 wasm-EH archive, delete this whole arrangement.
 
 ## Shape
