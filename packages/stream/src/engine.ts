@@ -81,6 +81,12 @@ const DIAL_BUDGET_MS = 15_000;
  *  backstop for a host that never answers. */
 const KNOCK_BUDGET_MS = 185_000;
 
+/** One read of the plane over its own certificate, and how many a pairing makes. The dial just
+ *  reached this plane, so a slower read is one the path drops; three fit inside the ten seconds
+ *  the host gives the dial to speak. */
+const PLANE_READ_MS = 2_500;
+const PLANE_READS = 3;
+
 /** One stats-overlay line. `role` is how to paint it: headline, breakdown, aside or warning. */
 export interface HudLine {
   role: "primary" | "detail" | "muted" | "warn";
@@ -142,7 +148,8 @@ export type EngineState =
   | { kind: "blocked"; origin: string; acceptUrl: string }
   | { kind: "unreachable"; origin: string }
   /** Reachable and paired before, but the attestation does not chain to the fingerprint that
-   *  pairing stored: this is not the host that was paired with. */
+   *  pairing stored: this is not the host that was paired with. Before a PIN or a request for
+   *  access goes out: the plane's own copy of the host's identity doesn't prove the plane. */
   | { kind: "untrusted"; origin: string; reason: string }
   | { kind: "connecting"; origin: string }
   /** The control stream is open and this browser has no pairing with the host. */
@@ -305,6 +312,9 @@ export class Engine {
   private seatPlane: { port: number; certHash: string } | null = null;
   /** The certificate hash the device credential is bound to, which is the plane it dials. */
   private boundHash: string | null = null;
+  /** What a PIN or an approval pins: the identity the holder of `hash` serves, read before either
+   *  goes out. */
+  private proven: { hash: string; pin: pf.KnownHost } | null = null;
   /** The management API over the plane, for a target that `fetch` cannot reach. Opened once the
    *  plane is known and checked; closed with the connection. */
   private tunnel: TunnelFetch | null = null;
@@ -571,7 +581,8 @@ export class Engine {
   }
 
   /**
-   * Pair with the PIN the host is showing. Ends in `paired` or `pair-refused`.
+   * Pair with the PIN the host is showing. Ends in `paired` or `pair-refused`, or `untrusted`
+   * when the identity `prove` reads before the PIN goes out doesn't hold.
    *
    * From `needs-pairing` the control stream is open and the request goes now. From `forgotten`
    * or `pair-refused` the host has already closed the connection — it does after any ceremony,
@@ -605,13 +616,13 @@ export class Engine {
   /**
    * Ask for access without a PIN: someone approves this browser in the host's console. Valid
    * where `pair` is, and the same reconnect applies, checked against the host this connect
-   * verified: a request proves only this device, never the host. Approval streams `opts` on
-   * this connection; a denial or a request nobody answers ends in `pair-refused` with the host's
-   * reason. An approval whose stream the host can't place ends in `paired`: the device is in, and
-   * the next connect picks the profile and readies its seat first. One the host then turns away
-   * (busy, a setup that failed) ends in `error` with its sentence, the host pinned. The request
-   * offers every codec this browser decodes, as `startStream` does, since its `Hello` is the
-   * stream's.
+   * verified: a request proves only this device, never the host. It goes once `prove` has read
+   * the identity an approval pins, as a PIN does. Approval streams `opts` on this connection; a
+   * denial or a request nobody answers ends in `pair-refused` with the host's reason. An approval
+   * whose stream the host can't place ends in `paired`: the device is in, and the next connect
+   * picks the profile and readies its seat first. One the host then turns away (busy, a setup
+   * that failed) ends in `error` with its sentence, the host pinned. The request offers every
+   * codec this browser decodes, as `startStream` does, since its `Hello` is the stream's.
    */
   requestAccess(opts: StreamOptions): void {
     const origin = this.origin;
@@ -803,7 +814,7 @@ export class Engine {
     }
     if (kind === "awaiting-approval") {
       this.knockSince = 0;
-      void this.pinApproved(origin);
+      this.pinApproved(origin);
       this.set({ kind: "starting", origin });
     }
     // The door closes this connection next; closing it first keeps that close from ending the
@@ -1135,6 +1146,7 @@ export class Engine {
     this.plane = null;
     this.seatPlane = null;
     this.boundHash = null;
+    this.proven = null;
     this.laterKeys = undefined;
     this.tunnel?.close();
     this.tunnel = null;
@@ -1166,18 +1178,19 @@ export class Engine {
     this.checkHost(origin, fingerprint, device);
   }
 
-  /** A request for access was approved: the host is pinned as a PIN pairing pins it, from its
-   *  attested identity. */
-  private async pinApproved(origin: string): Promise<void> {
-    const pin = this.plane ? await this.pairedPin(this.plane) : null;
+  /** A request for access was approved: the host is pinned as a PIN pairing pins it. */
+  private pinApproved(origin: string): void {
+    const pin = this.provenPin();
     if (pin) pf.hosts.remember(origin, pin);
   }
 
-  /** What pairing stores: the host's pin, and which device key the host now knows. */
-  private async pairedPin(plane: pf.Plane): Promise<pf.KnownHost | null> {
-    const pin = await pf.pairedPin(plane);
+  /** What pairing stores: `proven`'s pin when it was read over the plane the credential is bound
+   *  to, and which device key the host now knows. `null` otherwise, and nothing is pinned. */
+  private provenPin(): pf.KnownHost | null {
+    const p = this.proven;
+    if (!p || p.hash !== this.boundHash) return null;
     const v2 = this.mod.__pfKeySlot === "device-v2";
-    return pin && { ...pin, deviceKey: v2 ? "v2" : undefined, deviceName: undefined };
+    return { ...p.pin, deviceKey: v2 ? "v2" : undefined, deviceName: undefined };
   }
 
   /** The device key could not be loaded or made, so nothing can sign for this browser. An older
@@ -1272,7 +1285,8 @@ export class Engine {
     );
   }
 
-  /** The control stream is open: say at once what this dial was for. */
+  /** The control stream is open: say what this dial was for. A request for access or a PIN goes
+   *  once `prove` has read the identity it pins, and only on the dial that read was for. */
   private onControlStream(): void {
     const origin = this.origin;
     if (!origin) return;
@@ -1280,18 +1294,53 @@ export class Engine {
     this.pendingStream = null;
     if (stream) return this.hello(stream);
     const knock = this.pendingKnock;
-    this.pendingKnock = null;
-    if (knock) {
-      this.streamed = knock;
-      this.knockSince = performance.now();
-      this.set(this.awaiting(origin));
-      return this.hello(knock);
-    }
     const pin = this.pendingPin;
+    this.pendingKnock = null;
     this.pendingPin = null;
-    if (pin) return this.sendPairRequest(pin);
     // A dial with nothing to say would be closed by the host within ten seconds anyway.
-    this.mod._pf_wt_close?.();
+    if (!knock && !pin) return this.mod._pf_wt_close?.();
+    const [epoch, carrier, kind, hash] = [this.epoch, this.mod.__pfCarrier, this.state.kind, this.boundHash ?? ""];
+    const stale = () => this.epoch !== epoch || this.mod.__pfCarrier !== carrier || this.state.kind !== kind;
+    // Nothing went out, so the host keeps nothing: the dial ends here.
+    const end = (state: EngineState) => {
+      this.stopSession();
+      this.set(state);
+      this.mod._pf_wt_close?.();
+    };
+    void this.prove(hash).then(
+      (proven) => {
+        if (stale()) return;
+        if (!proven) return end({ kind: "pair-refused", origin, reason: words.pair_failed() });
+        this.proven = { hash, pin: proven };
+        if (knock) {
+          this.streamed = knock;
+          this.knockSince = performance.now();
+          this.set(this.awaiting(origin));
+          return this.hello(knock);
+        }
+        if (pin) this.sendPairRequest(pin);
+      },
+      (e: unknown) => {
+        if (!stale()) end({ kind: "untrusted", origin, reason: message(e) });
+      },
+    );
+  }
+
+  /**
+   * The identity a PIN or a request for access pins, read before either goes out. Over
+   * WebTransport it is the plane's own copy, through `/mgmt` on the plane `hash` names, read up to
+   * `PLANE_READS` times; over the bridge, the page server's copy, which that server bound to the
+   * plane. `null` when no copy arrived. Throws when the copy doesn't prove `hash`.
+   */
+  private async prove(hash: string): Promise<pf.KnownHost | null> {
+    const plane = this.plane;
+    if (!plane) return null;
+    const url = `https://${this.planeHost}:${plane.port}/mgmt`;
+    let copy = this.carrierKind === "ws" ? plane : null;
+    for (let i = 0; !copy && i < PLANE_READS; i++) copy = await readPlane(url, hash);
+    if (!copy) return null;
+    if (copy.cert_hash_sha256?.toLowerCase() !== hash.toLowerCase()) throw new Error(words.browser_no_attestation());
+    return pf.pairedPin(copy);
   }
 
   /**
@@ -1375,7 +1424,7 @@ export class Engine {
         this.stopSession();
         // Denied, unanswered, replaced by a newer request, or lost: the host's sentence says which.
         if (!admitted) return this.set({ kind: "pair-refused", origin, reason: said || ended(code) });
-        void this.pinApproved(origin);
+        this.pinApproved(origin);
         // Paired now, so the transport's own close that follows finds nothing to report.
         if (PLACEMENT_REFUSED.has(code)) return this.set({ kind: "paired", origin });
         // Admitted, then turned away (busy, a setup that failed): the stream's own refusal.
@@ -1395,6 +1444,7 @@ export class Engine {
         return this.set({ kind: "pair-refused", origin, reason: PAIR_REFUSED[code] ? said : words.pair_failed() });
       case "paired":
       case "pair-refused":
+      case "untrusted":
       case "forgotten":
       case "profile-locked":
       case "error":
@@ -1463,13 +1513,11 @@ export class Engine {
     const phase = this.mod._pf_cred_phase();
     if (phase === CRED.PAIRED) {
       this.settled = true;
-      // The fingerprint stored is the long-lived identity's, not the plane's throwaway
-      // certificate, which is replaced every twelve days.
-      void this.pairedPin(this.plane).then((pin) => {
-        // Kept even if the page has moved on: the host has stored this device by now.
-        if (pin) pf.hosts.remember(origin, pin);
-        if (this.origin === origin) this.set({ kind: "paired", origin });
-      });
+      // The long-lived identity `prove` read over the plane the ceremony bound, not the plane's
+      // throwaway certificate, which is replaced every twelve days.
+      const pin = this.provenPin();
+      if (pin) pf.hosts.remember(origin, pin);
+      this.set(pin ? { kind: "paired", origin } : { kind: "pair-refused", origin, reason: words.pair_failed() });
     } else if (phase === CRED.FAILED) {
       this.settled = true;
       this.pairing = false;
@@ -1526,7 +1574,7 @@ export class Engine {
     this.laterKeys = undefined;
     if (this.knockSince) {
       this.knockSince = 0;
-      void this.pinApproved(origin);
+      this.pinApproved(origin);
     }
     const v = this.video?.snapshot();
 
@@ -1687,6 +1735,23 @@ function withStr<T>(mod: PunktfunkModule, strings: string[], f: (...args: number
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** `GET /api/v1/webtransport` through the plane's `/mgmt` at `url`, pinned to `hash`, on a session
+ *  of its own. `null` when no whole reply came within `PLANE_READ_MS`, the body included. */
+async function readPlane(url: string, hash: string): Promise<pf.Plane | null> {
+  const tunnel = tunnelFetch(url, hash);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((done) => (timer = setTimeout(() => done(null), PLANE_READ_MS)));
+  const read = tunnel("/api/v1/webtransport")
+    .then((r) => (r.ok ? (r.json() as Promise<pf.Plane>) : null))
+    .catch(() => null);
+  try {
+    return await Promise.race([read, late]);
+  } finally {
+    clearTimeout(timer);
+    tunnel.close();
+  }
+}
 
 /** A connection that ended with no words: lost on the way, or closed by the host. */
 const ended = (code: number): string => (code < 0 ? words.ended_lost() : words.ended_closed());

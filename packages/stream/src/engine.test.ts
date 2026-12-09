@@ -6,6 +6,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { english, useEnglish } from "./words.testing.ts";
 
 useEnglish();
@@ -17,12 +18,31 @@ globalThis.requestAnimationFrame = () => 0;
 const dialled: string[] = [];
 /** What the next WebTransport does: never answer, refuse to be made, or fail before it opens. */
 let transport: "silent" | "refuse" | "fail" = "silent";
+/** What the plane's `/mgmt` answers `GET /api/v1/webtransport` with; `null` refuses the session. */
+let mgmt: string | null = null;
 class FakeTransport {
-  ready = transport === "fail" ? Promise.reject(new Error("handshake failed")) : new Promise<never>(() => {});
+  ready: Promise<unknown>;
   closed = new Promise<never>(() => {});
+  private readonly reply: string | null;
   constructor(url: string) {
     if (transport === "refuse") throw new TypeError("refused");
     dialled.push(url);
+    this.reply = url.endsWith("/mgmt") ? mgmt : null;
+    this.ready = url.endsWith("/mgmt")
+      ? this.reply === null ? Promise.reject(new Error("no plane")) : Promise.resolve()
+      : transport === "fail" ? Promise.reject(new Error("handshake failed")) : new Promise<never>(() => {});
+  }
+  /** One `200` with `reply` as its body, framed as the host's tunnel frames it. */
+  async createBidirectionalStream() {
+    const enc = new TextEncoder();
+    const head = enc.encode(JSON.stringify({ s: 200, h: [["content-type", "application/json"]] }));
+    const body = enc.encode(this.reply ?? "");
+    const frame = new Uint8Array(4 + head.length + body.length);
+    new DataView(frame.buffer).setUint32(0, head.length);
+    frame.set(head, 4);
+    frame.set(body, 4 + head.length);
+    const readable = new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(frame), c.close()) });
+    return { readable, writable: new WritableStream<Uint8Array>() };
   }
   close() {}
 }
@@ -41,10 +61,26 @@ class FakeSocket {
 }
 Object.assign(globalThis, { WebTransport: FakeTransport, WebSocket: FakeSocket, location: { href: "https://page.example/" } });
 const flush = () => new Promise((r) => setImmediate(r));
+/** Turns of the event loop until `done`, for WebCrypto, which answers off the main thread. */
+const until = async (done: () => boolean) => {
+  for (let i = 0; i < 5000 && !done(); i++) await flush();
+};
 const { Engine } = await import("./engine.ts");
+const { hostFingerprint, hosts } = await import("./pf-connect.ts");
 
 const ORIGIN = "https://192.168.1.21:47990";
 const DENIED = 0x64;
+/** A 0.49 host's plane, as it publishes it, with the signatures a real host made. */
+const PLANE = {
+  port: 9778,
+  expires_at: 4102444800,
+  allow_pooling: false,
+  ...(JSON.parse(readFileSync(new URL("./plane-attestation-vectors.json", import.meta.url), "utf8")) as {
+    cert_hash_sha256: string;
+    host_cert_der: string;
+    browser_cert_der: string;
+  }),
+};
 
 /** An engine sitting in `kind` for `origin`, and the wasm exports it has called since. With
  *  `bridge`, the target offers the page server's WebSocket route. */
@@ -76,9 +112,9 @@ function engineIn(kind: "needs-pairing" | "ready", bridge?: string, origin = ORI
     origin,
     ...(bridge ? { target: { api: origin, plane: "192.168.1.21", bridge } } : {}),
     planeHost: "192.168.1.21",
-    plane: { port: 9778, cert_hash_sha256: "00".repeat(32) },
+    plane: PLANE,
     // What `connect` binds the credential to.
-    boundHash: "00".repeat(32),
+    boundHash: PLANE.cert_hash_sha256,
   });
   (engine as unknown as { set(s: unknown): void }).set({ kind, origin });
   return { engine, mod: base, calls };
@@ -133,15 +169,55 @@ test("a pairing closed without a verdict ends, and does not stay on Pairing…",
   assert.deepEqual(lost.engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
 });
 
-test("a verdict waiting in wasm wins over the close", async () => {
-  const { engine, mod } = engineIn("needs-pairing");
+test("a verdict waiting in wasm wins over the close", async (t: TestContext) => {
+  mgmt = JSON.stringify(PLANE);
+  t.after(() => (mgmt = null));
+  const { engine, mod, calls } = engineIn("needs-pairing");
   engine.pair("1234");
   (mod.__pfOnCtlReady as () => void)();
+  await until(() => calls.includes("_pf_pair_begin"));
   // The tab is hidden, so no frame has read the host's `PairResult` before the host closes.
   mod._pf_cred_phase = () => 4;
   close(mod, 0);
   await flush();
   assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN });
+});
+
+test("a PIN goes out only once the plane's own copy is read, and pairing pins that copy", async (t: TestContext) => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) };
+  Object.assign(globalThis, { localStorage: storage });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "localStorage");
+    mgmt = null;
+  });
+  const pairing = async (copy: string | null) => {
+    mgmt = copy;
+    const { engine, mod, calls } = engineIn("needs-pairing");
+    // The plane as it reached the page, over nothing the ceremony proves: another key as identity.
+    Object.assign(engine, { plane: { ...PLANE, host_cert_der: PLANE.browser_cert_der } });
+    const first = dialled.length;
+    engine.pair("1234");
+    (mod.__pfOnCtlReady as () => void)();
+    await until(() => calls.includes("_pf_pair_begin") || engine.current.kind !== "pairing");
+    assert.ok(dialled.slice(first).includes("https://192.168.1.21:9778/mgmt"), "read over the plane");
+    return { engine, mod, calls };
+  };
+
+  const silent = await pairing(null);
+  assert.deepEqual(silent.engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
+  assert.ok(!silent.calls.includes("_pf_pair_begin"), "no PIN without the copy");
+
+  const other = await pairing(JSON.stringify({ ...PLANE, cert_hash_sha256: "ab".repeat(32) }));
+  assert.equal(other.engine.current.kind, "untrusted", "a copy for another plane proves nothing");
+  assert.ok(!other.calls.includes("_pf_pair_begin"));
+  assert.equal(hosts.fingerprint(ORIGIN), null, "nothing pinned");
+
+  const real = await pairing(JSON.stringify(PLANE));
+  real.mod._pf_cred_phase = () => 4;
+  (real.engine as unknown as { pumpCredential(): void }).pumpCredential();
+  assert.deepEqual(real.engine.current, { kind: "paired", origin: ORIGIN });
+  assert.equal(hosts.fingerprint(ORIGIN), await hostFingerprint(PLANE), "the identity the plane serves");
 });
 
 test("a knock the host admits, then turns away as busy, pins the host", () => {
@@ -212,10 +288,13 @@ test("a request for access offers every codec this browser decodes", () => {
   assert.deepEqual(offers, [0x07], "the knock's Hello is the stream's, not H.264 alone");
 });
 
-test("a request for access a door redirects streams on the seat", () => {
+test("a request for access a door redirects streams on the seat", async (t: TestContext) => {
+  mgmt = JSON.stringify(PLANE);
+  t.after(() => (mgmt = null));
   const { engine, mod, calls } = engineIn("needs-pairing");
   engine.requestAccess({ width: 1280, height: 720 });
   (mod.__pfOnCtlReady as () => void)();
+  await until(() => calls.includes("_pf_session_hello"));
   assert.equal(engine.current.kind, "awaiting-approval");
 
   const before = calls.length;
@@ -316,8 +395,7 @@ test("an approval whose seat isn't up ends paired, not refused", async () => {
   assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN }, "the transport's close changes nothing");
 });
 
-const HASH = "00".repeat(32);
-const BRIDGED = `ws wss://page.example/w/abc?port=9778&hash=${HASH}`;
+const BRIDGED = `ws wss://page.example/w/abc?port=9778&hash=${PLANE.cert_hash_sha256}`;
 const dial = (engine: object) => (engine as { dial(): void }).dial();
 
 test("a WebTransport the browser refuses gives way to the bridge", (t: TestContext) => {
@@ -357,13 +435,16 @@ test("a silent WebTransport gives way after three seconds, and only with a bridg
 
 test("the bridge is remembered for the origin, and forgotten when it fails", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const { engine } = engineIn("needs-pairing", "w/abc", "https://page.example/h/hint");
+  const { engine, calls } = engineIn("needs-pairing", "w/abc", "https://page.example/h/hint");
+  const first = dialled.length;
   engine.pair("1234");
   t.mock.timers.tick(3000);
   sockets.at(-1)!.readyState = 1;
   sockets.at(-1)!.onopen!();
-  await flush();
-  assert.equal(engine.current.kind, "pairing", "the PIN went over the bridge");
+  // The page server's copy of the plane is the one pinned: nothing is read over `/mgmt`.
+  await until(() => calls.includes("_pf_pair_begin"));
+  assert.ok(calls.includes("_pf_pair_begin"), "the PIN went over the bridge");
+  assert.ok(!dialled.slice(first).some((u) => u.endsWith("/mgmt")));
 
   const before = dialled.length;
   dial(engine);
