@@ -7,7 +7,7 @@ import { MicPipe, RESAMPLER } from "./mic.ts";
 
 /** Browser stand-ins for one test; `prompts` resolves each `getUserMedia` the page asked for. */
 function fakeBrowser() {
-  const tracks: Array<{ stopped: boolean }> = [];
+  const tracks: Array<{ stopped: boolean; end(): void }> = [];
   const contexts: Array<{ closed: boolean }> = [];
   const prompts: Array<() => void> = [];
   const session = { type: "playback" };
@@ -18,7 +18,14 @@ function fakeBrowser() {
         getUserMedia: () =>
           new Promise((resolve) =>
             prompts.push(() => {
-              const track = { stopped: false, stop: () => (track.stopped = true) };
+              const ended: Array<() => void> = [];
+              const track = {
+                stopped: false,
+                stop: () => (track.stopped = true),
+                addEventListener: (_type: string, f: () => void) => ended.push(f),
+                /** The device goes away: the browser ends the track and `stop` is not involved. */
+                end: () => ended.forEach((f) => f()),
+              };
               tracks.push(track);
               resolve({ getTracks: () => [track] });
             }),
@@ -97,6 +104,45 @@ test("a stop while the worklet loads closes that start's capture", async () => {
     assert.equal(mic.state, "off");
     assert.deepEqual(b.tracks.map((t) => t.stopped), [true]);
     assert.ok(b.contexts.every((c) => c.closed));
+  } finally {
+    b.restore();
+  }
+});
+
+test("a capture track that ends turns the microphone off", async () => {
+  const b = fakeBrowser();
+  try {
+    const mic = new MicPipe({} as never);
+    const started = mic.start();
+    b.prompts[0]!();
+    await started;
+    assert.equal(mic.state, "on");
+    b.tracks[0]!.end();
+    assert.equal(mic.state, "off");
+    assert.equal(b.session.type, "playback");
+    await Promise.resolve();
+    assert.ok(b.contexts.every((c) => c.closed));
+    assert.deepEqual(b.tracks.map((t) => t.stopped), [true]);
+  } finally {
+    b.restore();
+  }
+});
+
+test("an end from a capture the player already stopped changes nothing", async () => {
+  const b = fakeBrowser();
+  try {
+    const mic = new MicPipe({} as never);
+    const first = mic.start();
+    b.prompts[0]!();
+    await first;
+    mic.stop();
+    const second = mic.start();
+    b.prompts[1]!();
+    await second;
+    b.tracks[0]!.end();
+    assert.equal(mic.state, "on", "the new capture keeps running");
+    assert.equal(b.contexts[1]!.closed, false);
+    assert.equal(b.tracks[1]!.stopped, false);
   } finally {
     b.restore();
   }

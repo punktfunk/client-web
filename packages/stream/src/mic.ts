@@ -101,7 +101,8 @@ export class MicPipe {
     return this._state;
   }
 
-  /** Start capturing. Must follow a gesture: the permission prompt is the browser's. */
+  /** Start capturing. Must follow a gesture: the permission prompt is the browser's. A track that
+   *  ends (device unplugged, permission revoked) stops its own capture and no later one. */
   async start(): Promise<void> {
     if (this._state === "on" || this._state === "starting" || this._state === "unsupported") return;
     const gen = ++this.gen;
@@ -126,6 +127,11 @@ export class MicPipe {
       return;
     }
     this.stream = stream;
+    for (const t of stream.getTracks()) {
+      t.addEventListener("ended", () => {
+        if (gen === this.gen) this.stop();
+      });
+    }
     // The device's own rate: Firefox refuses a source whose rate differs from its context's.
     const ctx = new AudioContext();
     this.ctx = ctx;
