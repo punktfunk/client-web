@@ -82,6 +82,9 @@ export default defineConfig({
       project: "./project.inlang",
       outdir: "./src/paraglide",
       strategy: ["preferredLanguage", "baseLocale"],
+      // One module per message, in dev and in a build: `words.ts` finds the host's messages by
+      // file name, which locale or virtual modules don't have.
+      outputStructure: "message-modules",
     }),
     cjkFonts(),
   ],
