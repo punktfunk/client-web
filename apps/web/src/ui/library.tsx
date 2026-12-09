@@ -139,20 +139,20 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
   );
 }
 
-/** Which paired host's titles to show. Chips, as the macOS client's shelf filter. */
+/** Which paired host's titles to show. Chips, as the macOS client's shelf filter: buttons in a
+ *  group, the current one pressed. */
 function ShelfSwitcher({ shelves, current, actions }: { shelves: HostCard[]; current: string; actions: Actions }): JSX.Element {
   return (
-    <Stagger gap={0.04} role="tablist" aria-label="Host" className="flex flex-wrap gap-2">
+    <Stagger gap={0.04} role="group" aria-label={m.lib_heading_host()} className="flex flex-wrap gap-2">
       {shelves.map((h) => {
         const on = h.origin === current;
         return (
           <motion.button
             key={h.origin}
             type="button"
-            role="tab"
             variants={ROW}
             whileTap={TAP}
-            aria-selected={on}
+            aria-pressed={on}
             className={cn(
               "flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-ring",
               on ? "border-primary/60 bg-primary/15 font-medium text-foreground" : "border-border text-muted-foreground hover:bg-primary/10 hover:text-foreground",
