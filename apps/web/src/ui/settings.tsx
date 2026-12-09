@@ -64,44 +64,16 @@ type TabName = keyof typeof TABS;
 /** The tab last open, for the next time settings open this visit. */
 let lastTab: TabName = "general";
 
-// ponytail: English until the punktfunk pin carries the `shortcuts_*` and new `ring_*` messages
-// (PR #2348); then each of these is the `m.` call of the same name.
-const say = {
-  player_shortcuts: () => "Shortcuts",
-  shortcuts_lead: () => "Press these while a stream is running. Choose one to change it.",
-  shortcuts_does: () => "Does",
-  shortcuts_press: () => "Press",
-  shortcuts_fires_on: () => "Fires on",
-  shortcuts_fires_press: () => "Press",
-  shortcuts_fires_hold: () => "Hold",
-  shortcuts_record: () => "Record",
-  shortcuts_record_prompt: () => "Press the buttons or keys now",
-  shortcuts_choose: () => "Choose",
-  shortcuts_add: () => "Add shortcut",
-  shortcuts_reset: () => "Reset to defaults",
-  shortcuts_remove: () => "Remove",
-  shortcuts_replace: () => "Replace",
-  shortcuts_one_button_hold: () => "One button only works as a hold. A short press still reaches the game.",
-  shortcuts_subset: (p: { first: string; second: string }) => `${p.first} would fire before ${p.second} can complete`,
-  shortcuts_identical_replace: (p: { keys: string; action: string }) => `${p.keys} already does ${p.action}. Replace it?`,
-  shortcuts_not_on_device: () => "Not on this device",
-  shortcuts_needs_modifier: () => "Add Ctrl, Alt or Shift",
-  ring_open_ring: () => "Quick actions",
-  ring_release_input: () => "Release input",
-  ring_mouse_mode: () => "Mouse mode",
-  ring_fullscreen: () => "Fullscreen",
-};
-
 /** What each of `SHORTCUT_ACTIONS` is called, as the quick menu names it. */
 const ACTION_LABEL: Readonly<Record<Action, () => string>> = {
-  ring: say.ring_open_ring,
+  ring: () => m.ring_open_ring(),
   end_stream: () => m.ring_end_stream(),
   disconnect_linger: () => m.ring_disconnect_linger(),
   stats: () => m.ring_stats(),
   mic: () => m.ring_mic(),
-  fullscreen: say.ring_fullscreen,
-  release_input: say.ring_release_input,
-  mouse_mode: say.ring_mouse_mode,
+  fullscreen: () => m.ring_fullscreen(),
+  release_input: () => m.ring_release_input(),
+  mouse_mode: () => m.ring_mouse_mode(),
 };
 
 /** The buttons the Choose grid offers: a standard pad's, in the pad art's order. */
@@ -511,12 +483,12 @@ function ShortcutsSection({ blob, set }: { blob: string; set: SetFn }): JSX.Elem
   );
   return (
     <>
-      <Group title={say.player_shortcuts()}>
-        <Row label={say.shortcuts_lead()}>
+      <Group title={m.player_shortcuts()}>
+        <Row label={m.shortcuts_lead()}>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="secondary" onClick={() => setEditing(-1)}>{say.shortcuts_add()}</Button>
+            <Button size="sm" variant="secondary" onClick={() => setEditing(-1)}>{m.shortcuts_add()}</Button>
             <Button size="sm" variant="outline" disabled={!blob} onClick={() => { set({ shortcuts: "" }); setEditing(null); }}>
-              {say.shortcuts_reset()}
+              {m.shortcuts_reset()}
             </Button>
           </div>
         </Row>
@@ -530,7 +502,7 @@ function ShortcutsSection({ blob, set }: { blob: string; set: SetFn }): JSX.Elem
             const label = r.text ? FIXED_TEXT[r.text]() : actionLabel(r.action ?? "");
             const binding = r.binding;
             return (
-              <Row key={binding ?? r.press.keys} label={label} hint={known ? undefined : say.shortcuts_not_on_device()}>
+              <Row key={binding ?? r.press.keys} label={label} hint={known ? undefined : m.shortcuts_not_on_device()}>
                 {binding === undefined ? (
                   <Kbd>{pressText(r.press)}</Kbd>
                 ) : (
@@ -587,23 +559,23 @@ function ShortcutEditor({
     const other = c.kind === "identical" || c.kind === "press_subset" ? others.bindings[c.index]! : undefined;
     if (c.kind === "identical") {
       const keys = pressText({ keys: chord(trigger), hold: pad?.hold ?? false });
-      return setProblem({ text: say.shortcuts_identical_replace({ keys, action: actionLabel(other!.action) }), replace: c.index });
+      return setProblem({ text: m.shortcuts_identical_replace({ keys, action: actionLabel(other!.action) }), replace: c.index });
     }
     if (c.kind === "press_subset") {
       const [first, second] = pad && other?.trigger.on === "pad" && pad.buttons.length < other.trigger.buttons.length ? [trigger, other.trigger] : [other!.trigger, trigger];
-      return setProblem({ text: say.shortcuts_subset({ first: chord(first), second: chord(second) }) });
+      return setProblem({ text: m.shortcuts_subset({ first: chord(first), second: chord(second) }) });
     }
     setProblem({
-      text: c.kind === "single_press" ? say.shortcuts_one_button_hold() : c.kind === "no_modifier" ? say.shortcuts_needs_modifier() : m.ring_shortcut_no_key(),
+      text: c.kind === "single_press" ? m.shortcuts_one_button_hold() : c.kind === "no_modifier" ? m.shortcuts_needs_modifier() : m.ring_shortcut_no_key(),
     });
   };
   const fires: ReadonlyArray<readonly ["press" | "hold", string]> = [
-    ...(pad?.buttons.length === 1 ? [] : [["press", say.shortcuts_fires_press()] as const]),
-    ...(pad ? [["hold", say.shortcuts_fires_hold()] as const] : []),
+    ...(pad?.buttons.length === 1 ? [] : [["press", m.shortcuts_fires_press()] as const]),
+    ...(pad ? [["hold", m.shortcuts_fires_hold()] as const] : []),
   ];
   return (
     <div className="flex flex-col gap-4 rounded-md bg-muted/40 p-3">
-      <Row label={say.shortcuts_does()} htmlFor="pf-shortcut-does">
+      <Row label={m.shortcuts_does()} htmlFor="pf-shortcut-does">
         <Select value={action} onValueChange={(a) => { setAction(a); setProblem(null); }}>
           <SelectTrigger id="pf-shortcut-does"><SelectValue /></SelectTrigger>
           <SelectContent>
@@ -613,19 +585,19 @@ function ShortcutEditor({
           </SelectContent>
         </Select>
       </Row>
-      <Row label={say.shortcuts_press()} hint={mode === "record" ? say.shortcuts_record_prompt() : undefined}>
+      <Row label={m.shortcuts_press()} hint={mode === "record" ? m.shortcuts_record_prompt() : undefined}>
         <div className="flex flex-wrap items-center gap-2">
           {trigger && <Kbd>{chord(trigger)}</Kbd>}
           <Button size="sm" variant={mode === "record" ? "default" : "secondary"} aria-pressed={mode === "record"} onClick={() => setMode(mode === "record" ? null : "record")}>
-            {say.shortcuts_record()}
+            {m.shortcuts_record()}
           </Button>
           <Button size="sm" variant={mode === "grid" ? "default" : "secondary"} aria-pressed={mode === "grid"} onClick={() => setMode(mode === "grid" ? null : "grid")}>
-            {say.shortcuts_choose()}
+            {m.shortcuts_choose()}
           </Button>
         </div>
       </Row>
       {mode === "grid" && (
-        <div role="group" aria-label={say.shortcuts_choose()} className="flex flex-wrap gap-1">
+        <div role="group" aria-label={m.shortcuts_choose()} className="flex flex-wrap gap-1">
           {GRID.map(([name, bit]) => {
             const on = pad?.buttons.includes(bit) ?? false;
             const buttons = on ? (pad?.buttons ?? []).filter((b) => b !== bit) : [...(pad?.buttons ?? []), bit];
@@ -638,11 +610,11 @@ function ShortcutEditor({
         </div>
       )}
       {trigger && (
-        <Row label={say.shortcuts_fires_on()} hint={pad?.buttons.length === 1 ? say.shortcuts_one_button_hold() : undefined}>
+        <Row label={m.shortcuts_fires_on()} hint={pad?.buttons.length === 1 ? m.shortcuts_one_button_hold() : undefined}>
           <Segmented
-            label={say.shortcuts_fires_on()}
+            label={m.shortcuts_fires_on()}
             value={pad?.hold ? "hold" : "press"}
-            options={trigger.on === "key" ? [["press", say.shortcuts_fires_press()]] : fires}
+            options={trigger.on === "key" ? [["press", m.shortcuts_fires_press()]] : fires}
             onChange={(f) => pad && take({ ...pad, hold: f === "hold" })}
           />
         </Row>
@@ -650,14 +622,14 @@ function ShortcutEditor({
       {problem && <p role="alert" className="text-xs text-destructive">{problem.text}</p>}
       <div className="flex flex-wrap gap-2">
         {problem?.replace !== undefined ? (
-          <Button size="sm" onClick={() => done(problem.replace)}>{say.shortcuts_replace()}</Button>
+          <Button size="sm" onClick={() => done(problem.replace)}>{m.shortcuts_replace()}</Button>
         ) : (
           <Button size="sm" disabled={!trigger} onClick={() => done()}>{m.common_done()}</Button>
         )}
         <Button size="sm" variant="outline" onClick={onClose}>{m.common_cancel()}</Button>
         {old && (
           <Button size="sm" variant="ghost" className="ml-auto text-destructive" onClick={() => onSave(others.bindings)}>
-            {say.shortcuts_remove()}
+            {m.shortcuts_remove()}
           </Button>
         )}
       </div>

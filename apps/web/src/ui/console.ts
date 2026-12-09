@@ -678,7 +678,7 @@ export class ConsoleUi implements Ui {
       case "home":
         this.hosts = s.hosts;
         this.pushHosts();
-        if (s.error) this.fetchFailed("The host did not answer", s.error);
+        if (s.error) this.fetchFailed(m.dial_no_answer(), s.error);
         // Home only with the engine on no host: what the console asked for will not follow.
         this.dropPending();
         if (was?.kind === "streaming" || (this.dialled && was?.kind !== "home")) {
@@ -1054,7 +1054,7 @@ export class ConsoleUi implements Ui {
         const fp = str("fp_hex");
         const host = origin ? this.apiFor(origin) : undefined;
         if (host) return void this.answerProfiles(fp, host);
-        if (!origin) return this.pushProfiles(fp, { Failed: "This page doesn't know that host." });
+        if (!origin) return this.pushProfiles(fp, { Failed: m.link_host_not_saved() });
         this.profilesAsk = { origin, fp, at: performance.now() };
         this.actions?.connect(origin);
         return;

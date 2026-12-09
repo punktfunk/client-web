@@ -403,11 +403,11 @@ function HostSheet({ host, tools, actions }: { host: string; tools: NonNullable<
                 actions.hostAction(a.id);
               }}
             >
-              {armed === a.id ? `${a.title}? Press again` : a.title}
+              {armed === a.id ? m.ring_host_action_confirm({ action: a.title }) : a.title}
             </Button>
           ))}
           <Button variant="ghost" disabled={tools.busy} onClick={() => actions.sendLog()}>
-            Send this page's log to the host
+            {m.hostcard_send_logs()}
           </Button>
         </div>
         {tools.note && <p className="text-sm text-muted-foreground">{tools.note}</p>}

@@ -504,7 +504,7 @@ class App {
           head: s.skew
             ? m.browser_skew_title()
             : this.dropped
-              ? "The stream stopped"
+              ? m.ended_unexpected()
               : m.browser_error_title(),
           text: s.skew ? `${sentence(s.message)} ${m.browser_skew_hint()}` : sentence(s.message),
           retry: !s.skew,
@@ -1739,7 +1739,7 @@ function menuHintText(s: Shortcuts): string | undefined {
   const pad = line(s.hint("ring", "pad"));
   const keys = line(s.hint("ring", "key"));
   if (!pad) return undefined;
-  if (packaged()) return m.browser_ring_menu_hint_tv({ remote: "Back", pad });
+  if (packaged()) return m.browser_ring_menu_hint_tv({ remote: m.common_back(), pad });
   return keys && m.browser_ring_menu_hint({ keys, pad });
 }
 
