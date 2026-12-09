@@ -395,6 +395,15 @@ test("an approval whose seat isn't up ends paired, not refused", async () => {
   assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN }, "the transport's close changes nothing");
 });
 
+test("a known device's request refused at placement ends paired, with no Pending", async () => {
+  const { engine, mod } = engineIn("needs-pairing");
+  engine.requestAccess({ width: 1280, height: 720 });
+  mod._pf_session_pending = () => 0;
+  refuse(mod, 0x74, "that profile is locked");
+  close(mod, 0x74);
+  assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN });
+});
+
 const BRIDGED = `ws wss://page.example/w/abc?port=9778&hash=${PLANE.cert_hash_sha256}`;
 const dial = (engine: object) => (engine as { dial(): void }).dial();
 

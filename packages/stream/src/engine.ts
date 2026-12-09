@@ -1418,9 +1418,11 @@ export class Engine {
     switch (this.state.kind) {
       case "awaiting-approval": {
         this.knockSince = 0;
-        // A knock sends `Pending` before any verdict, so only a close after one comes from a host
-        // that admitted this device. Read before `stopSession` resets the count.
-        const admitted = code > 0 && !PAIR_REFUSED[code] && (this.mod._pf_session_pending?.() ?? 0) > 0;
+        // A knock sends `Pending` before any verdict, and a placement refusal comes only after
+        // admission: either marks a host that admitted this device. A device the host already
+        // knows gets no `Pending`. Read before `stopSession` resets the count.
+        const pending = (this.mod._pf_session_pending?.() ?? 0) > 0;
+        const admitted = code > 0 && !PAIR_REFUSED[code] && (pending || PLACEMENT_REFUSED.has(code));
         this.stopSession();
         // Denied, unanswered, replaced by a newer request, or lost: the host's sentence says which.
         if (!admitted) return this.set({ kind: "pair-refused", origin, reason: said || ended(code) });
