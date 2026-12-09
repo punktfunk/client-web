@@ -190,6 +190,29 @@ test("the lock is plain; raw asks for the mouse's own counts and falls back only
   assert.deepEqual(await lockWith(true, "SecurityError"), [{ unadjustedMovement: true }], "no gesture, no second try");
 });
 
+test("a browser without pointer lock takes the click as absolute input", () => {
+  const sent: string[] = [];
+  const mod = { _pf_input: (kind: number, code: number) => sent.push(`${kind}:${code}`) };
+  const canvas = {
+    focus() {},
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
+  } as unknown as HTMLCanvasElement;
+  const pipe = new InputPipe(mod as never, canvas, { streamWidth: 1920, streamHeight: 1080, pointer: "capture", deadzone: 0.05 });
+  const doc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { pointerLockElement: null };
+  try {
+    assert.doesNotThrow(() => pipe.capture(true));
+    (pipe as unknown as { pointer(e: unknown, phase: string): void }).pointer(
+      { pointerType: "mouse", pointerId: 1, clientX: 0, clientY: 0, buttons: 1, preventDefault() {} },
+      "down",
+    );
+    assert.deepEqual(sent, ["3:0", "4:1"]);
+  } finally {
+    (globalThis as { document?: unknown }).document = doc;
+  }
+});
+
 test("a wheel turned down scrolls down: the wire is up-positive, the browser down-positive", () => {
   const sent: Array<[number, number, number]> = [];
   const mod = { _pf_input: (kind: number, code: number, x: number) => sent.push([kind, code, x]) };

@@ -218,9 +218,11 @@ export class InputPipe {
    * Lock the pointer to the canvas. A plain lock reports the OS pointer's travel, its speed and
    * acceleration included, in every browser. `rawMouse` asks for the mouse's own counts instead;
    * a browser that has none rejects with `NotSupportedError` and gets the plain lock. Any other
-   * refusal (no gesture, an exit too recent) is not an error worth propagating.
+   * refusal (no gesture, an exit too recent) is not an error worth propagating. A browser with no
+   * pointer lock at all leaves the click as absolute input.
    */
   private lock(): void {
+    if (typeof this.canvas.requestPointerLock !== "function") return;
     const plain = () => Promise.resolve(this.canvas.requestPointerLock()).catch(() => {});
     if (!this.opts.rawMouse) return void plain();
     void Promise.resolve(this.canvas.requestPointerLock({ unadjustedMovement: true })).catch((e: unknown) =>
