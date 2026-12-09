@@ -17,7 +17,7 @@ pub struct Config {
     /// Browse mDNS for hosts. Needs the container on the host's network to see anything.
     pub discover: bool,
     /// Proxy a host the page names by a home-network address, once one fixed proof request shows
-    /// a Punktfunk host there. A stranger's proofs are metered, 6 a minute each and 30 an hour
+    /// a Punktfunk host there, and the first time, its plane serves the same identity. A stranger's proofs are metered, 6 a minute each and 30 an hour
     /// together; whether an address answers is still visible to them.
     pub add_hosts: bool,
     /// The built client (`apps/web/dist`).

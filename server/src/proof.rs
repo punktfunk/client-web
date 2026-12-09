@@ -3,7 +3,8 @@
 //! The proof is one fixed request, `GET /api/v1/webtransport`, carrying nothing of a visitor's. A
 //! Punktfunk host answers with its plane's certificate hash, signed by the identity that served
 //! the request. A current host signs it with its browser key and ML-DSA-87 identity too, and that
-//! identity names both. Anything else has received that one request, and receives nothing more.
+//! identity names both. Unpinned, the same request goes once more over the plane that answer
+//! names, pinned to its hash. Anything else has received the one request, and receives nothing more.
 
 use crate::hosts::Hosts;
 use crate::lanes::Pass;
@@ -167,8 +168,8 @@ pub fn over_meter(
 
 /// The proof for `addr:port`: remembered, or fetched now under `pin`. A remembered host proven
 /// under another identity than `pin` is fetched again. `fresh` passes over a remembered host, for
-/// the page's own plane request: a host that restarted has a new plane. An address with no pin
-/// kept yet is [`bound`] before its identity is kept.
+/// the page's own plane request: a host that restarted has a new plane. A fetch made under no
+/// pin is [`bound`] before its identity is kept.
 pub async fn prove(
     hosts: &Hosts,
     addr: &str,
@@ -181,7 +182,7 @@ pub async fn prove(
         return known;
     }
     let mut outcome = fetch(addr, port, pin).await;
-    if hosts.pin_at(&key).is_none() {
+    if pin.is_none() {
         outcome = bound(addr, outcome).await;
     }
     match &outcome {
