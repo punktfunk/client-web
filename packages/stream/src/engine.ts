@@ -584,10 +584,10 @@ export class Engine {
    * Pair with the PIN the host is showing. Ends in `paired` or `pair-refused`, or `untrusted`
    * when the identity `prove` reads before the PIN goes out doesn't hold.
    *
-   * From `needs-pairing` the control stream is open and the request goes now. From `forgotten`
-   * or `pair-refused` the host has already closed the connection — it does after any ceremony,
-   * and after refusing a credential — so the PIN is held, the stale pairing forgotten, and the
-   * request goes the moment a fresh control stream opens.
+   * The PIN is held and a fresh connection dialled: from `forgotten` or `pair-refused` the host
+   * has already closed the last one, as it does after any ceremony and after refusing a
+   * credential, and the stale pairing is forgotten. The request goes once that dial's control
+   * stream is open and `prove` has read the host's identity.
    */
   pair(pin: string): void {
     const origin = this.origin;
@@ -1330,7 +1330,9 @@ export class Engine {
    * The identity a PIN or a request for access pins, read before either goes out. Over
    * WebTransport it is the plane's own copy, through `/mgmt` on the plane `hash` names, read up to
    * `PLANE_READS` times; over the bridge, the page server's copy, which that server bound to the
-   * plane. `null` when no copy arrived. Throws when the copy doesn't prove `hash`.
+   * plane. `null` when no copy arrived, or when the copy names another hash: only the holder of
+   * `hash` answers over it, so that is a plane rotated meanwhile. Throws when the identity doesn't
+   * sign the hash.
    */
   private async prove(hash: string): Promise<pf.KnownHost | null> {
     const plane = this.plane;
@@ -1339,7 +1341,7 @@ export class Engine {
     let copy = this.carrierKind === "ws" ? plane : null;
     for (let i = 0; !copy && i < PLANE_READS; i++) copy = await readPlane(url, hash);
     if (!copy) return null;
-    if (copy.cert_hash_sha256?.toLowerCase() !== hash.toLowerCase()) throw new Error(words.browser_no_attestation());
+    if (copy.cert_hash_sha256?.toLowerCase() !== hash.toLowerCase()) return null;
     return pf.pairedPin(copy);
   }
 

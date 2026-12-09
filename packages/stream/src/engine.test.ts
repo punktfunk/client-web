@@ -208,9 +208,15 @@ test("a PIN goes out only once the plane's own copy is read, and pairing pins th
   assert.deepEqual(silent.engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
   assert.ok(!silent.calls.includes("_pf_pair_begin"), "no PIN without the copy");
 
+  // Only the plane's holder answers over its hash: another hash is a plane rotated meanwhile.
   const other = await pairing(JSON.stringify({ ...PLANE, cert_hash_sha256: "ab".repeat(32) }));
-  assert.equal(other.engine.current.kind, "untrusted", "a copy for another plane proves nothing");
+  assert.deepEqual(other.engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
   assert.ok(!other.calls.includes("_pf_pair_begin"));
+  assert.equal(hosts.fingerprint(ORIGIN), null, "nothing pinned");
+
+  const forged = await pairing(JSON.stringify({ ...PLANE, cert_hash_sig: btoa("not a signature") }));
+  assert.equal(forged.engine.current.kind, "untrusted", "an identity that doesn't sign the plane");
+  assert.ok(!forged.calls.includes("_pf_pair_begin"));
   assert.equal(hosts.fingerprint(ORIGIN), null, "nothing pinned");
 
   const real = await pairing(JSON.stringify(PLANE));
