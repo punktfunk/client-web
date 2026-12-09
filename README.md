@@ -335,7 +335,7 @@ npm test                                 # node runs the .ts tests directly, no 
 npm run storybook -w punktfunk-web       # every screen, from the fixtures, with no engine behind it
 npm run screenshots -w punktfunk-web     # after build-storybook: every screen as a PNG, desktop and phone
 cd packages/stream && cargo test         # the credential ceremony against the host's own SPAKE2 role B
-cargo clippy --target wasm32-unknown-emscripten -- -D warnings   # the Rust that only compiles for wasm
+cargo clippy --target wasm32-unknown-emscripten --all-targets -- -D warnings   # the Rust and its tests that only compile for wasm
 ./scripts/pack-gate.sh                   # after a build: the packed library in an empty Vite project
 npm run cjk-e2e -w punktfunk-web         # after a build: a Japanese host name fetches its font slices, a Latin one none
 ```

@@ -1249,6 +1249,7 @@ mod tests {
         let notice = Refused {
             code: 0x41,
             reason: "busy".into(),
+            ..Default::default()
         };
         inbox.extend(notice.encode_v2());
         assert_eq!(take_frame(&mut inbox).unwrap().unwrap().0, Ready::TYPE);
