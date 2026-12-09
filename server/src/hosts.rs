@@ -278,6 +278,7 @@ impl Hosts {
 const FOUND: usize = 64;
 
 /// What a host announces, reduced to what the proxy needs.
+#[derive(Debug, PartialEq)]
 struct Advert {
     fullname: String,
     name: String,
@@ -288,9 +289,32 @@ struct Advert {
     macs: Vec<String>,
 }
 
+/// A resolved advert as the native clients read it (core's `advert_from_txt`): TXT `fp` is the
+/// pin, `mgmt` the API port, and the address is core's pick among the IPv4s announced. `None`
+/// for a service that is not a compatible host. `txt` reads one TXT value.
+fn advert_of<'a>(
+    fullname: &str,
+    port: u16,
+    v4: &[std::net::Ipv4Addr],
+    txt: impl Fn(&str) -> Option<&'a str>,
+) -> Option<Advert> {
+    let a = punktfunk_core::discovery::advert_from_txt(fullname, port, v4, txt)?;
+    Some(Advert {
+        fullname: a.fullname,
+        name: a.name,
+        addr: a.addr,
+        port: a.mgmt_port.unwrap_or(crate::config::MGMT_PORT),
+        pin: crate::config::parse_fp(&a.fp_hex).ok(),
+        macs: a
+            .mac
+            .into_iter()
+            .filter(|m| punktfunk_core::wol::parse_mac(m).is_some())
+            .collect(),
+    })
+}
+
 /// Browse `_punktfunk._udp` for as long as the server runs, the way the native clients do
-/// (pf-client-core `discovery`): TXT `fp` is the pin, `mgmt` the API port, and the address is
-/// core's pick among the IPv4s announced. Inside a container this sees only the host's network.
+/// (pf-client-core `discovery`). Inside a container this sees only the host's network.
 pub fn discover(hosts: Arc<Hosts>) {
     use mdns_sd::{ServiceDaemon, ServiceEvent};
     let spawned = std::thread::Builder::new().name("mdns".into()).spawn(move || {
@@ -306,25 +330,11 @@ pub fn discover(hosts: Arc<Hosts>) {
             match event {
                 ServiceEvent::ServiceResolved(info) => {
                     let props = info.get_properties();
-                    let val = |k: &str| props.get_property_val_str(k).unwrap_or("").to_owned();
-                    let candidates: Vec<std::net::Ipv4Addr> = info.get_addresses_v4().into_iter().collect();
-                    let Some(addr) = punktfunk_core::discovery::pick_host_addr(&candidates, val("addr").parse().ok())
-                    else {
-                        continue;
-                    };
-                    let fullname = info.get_fullname().to_owned();
-                    hosts.found(Advert {
-                        name: fullname.split('.').next().unwrap_or("host").to_owned(),
-                        fullname,
-                        addr: addr.to_string(),
-                        port: val("mgmt").parse().unwrap_or(crate::config::MGMT_PORT),
-                        pin: crate::config::parse_fp(&val("fp")).ok(),
-                        macs: val("mac")
-                            .split(',')
-                            .map(|m| m.trim().to_owned())
-                            .filter(|m| punktfunk_core::wol::parse_mac(m).is_some())
-                            .collect(),
-                    });
+                    let v4: Vec<std::net::Ipv4Addr> = info.get_addresses_v4().into_iter().collect();
+                    let txt = |k: &str| props.get_property_val_str(k);
+                    if let Some(advert) = advert_of(info.get_fullname(), info.get_port(), &v4, txt) {
+                        hosts.found(advert);
+                    }
                 }
                 ServiceEvent::ServiceRemoved(_, fullname) => hosts.lost(&fullname),
                 _ => {}
@@ -510,6 +520,51 @@ mod tests {
         let again = Hosts::new(vec![listed("desk", "10.0.0.2")], &dir, true, TEST).unwrap();
         assert_eq!(again.get("desk").unwrap().pin, Some([7; 32]));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_advert_reads_as_the_native_clients_read_it() {
+        let v4 = [std::net::Ipv4Addr::new(10, 0, 0, 3)];
+        let read = |fullname: &str, txt: &[(&str, &str)]| {
+            let txt = |k: &str| txt.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+            advert_of(fullname, 47998, &v4, txt)
+        };
+        let fp = hex(&[7; 32]);
+        let couch = "couch._punktfunk._udp.local.";
+        let got = read(
+            couch,
+            &[("mgmt", "47995"), ("fp", &fp), ("proto", "punktfunk/2")],
+        )
+        .unwrap();
+        let want = Advert {
+            fullname: couch.into(),
+            name: "couch".into(),
+            addr: "10.0.0.3".into(),
+            port: 47995,
+            pin: Some([7; 32]),
+            macs: Vec::new(),
+        };
+        assert_eq!(got, want);
+        // Not advertised: absent, zero and unparsable all mean the default port.
+        for mgmt in [None, Some("0"), Some("x")] {
+            let txt: Vec<_> = mgmt.map(|m| ("mgmt", m)).into_iter().collect();
+            let port = read(couch, &txt).unwrap().port;
+            assert_eq!(port, crate::config::MGMT_PORT, "{mgmt:?}");
+        }
+        assert_eq!(read(couch, &[("proto", "other")]), None);
+        assert_eq!(read(couch, &[("fp", "nonsense")]).unwrap().pin, None);
+        assert_eq!(
+            read("couch\\._punktfunk._udp.local.", &[]).unwrap().name,
+            "couch"
+        );
+        let macs = "aa:bb:cc:dd:ee:01, nonsense ,aa:bb:cc:dd:ee:02";
+        let kept = read(couch, &[("mac", macs)]).unwrap().macs;
+        assert_eq!(kept, ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"]);
+        assert_eq!(
+            advert_of(couch, 47998, &[], |_| None),
+            None,
+            "no IPv4 address"
+        );
     }
 
     #[test]
