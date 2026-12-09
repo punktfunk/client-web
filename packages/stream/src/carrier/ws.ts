@@ -54,7 +54,7 @@ export class WsCarrier implements Carrier {
         this.send(this.pass ? { tag: TAG.PASS, pass: this.pass } : { tag: TAG.PAIR });
         this.ping = setInterval(() => {
           // A dead TCP leg says nothing: no pongs is how it shows, and it ends as a lost connection.
-          if (this.unanswered >= UNANSWERED) return this.end(-1, "", 1000);
+          if (this.unanswered >= UNANSWERED) return this.end(-1, "");
           if (this.unanswered >= 0) this.unanswered++;
           this.send({ tag: TAG.PING, sentMs: performance.now() });
         }, PING_MS);
@@ -111,7 +111,7 @@ export class WsCarrier implements Carrier {
 
   private receive(msg: Uint8Array): void {
     const f = decode(msg);
-    if (!f) return this.end(-1, "", 1002);
+    if (!f) return this.end(-1, "");
     switch (f.tag) {
       case TAG.DATAGRAM:
         return this.feed.datagram(f.bytes);
@@ -120,7 +120,7 @@ export class WsCarrier implements Carrier {
       case TAG.UNI:
         return this.feed.uni(f.bytes);
       case TAG.CLOSE:
-        return this.end(f.code, f.reason, 1000);
+        return this.end(f.code, f.reason);
       case TAG.PING: {
         // A bare ping asks nothing of the page: the server's own WebSocket pings keep the line up.
         if (f.bridgeRttUs === undefined) return;
@@ -133,11 +133,12 @@ export class WsCarrier implements Carrier {
     }
   }
 
-  /** The session is over: say so once, and let the socket go. */
-  private end(code: number, reason: string, wsCode: number): void {
+  /** The session is over: say so once, and let the socket go. A page may close a socket only
+   *  with 1000 or 3000–4999, and the server reads the session's code from tag 3, not this. */
+  private end(code: number, reason: string): void {
     const ws = this.ws;
     this.stop();
-    ws?.close(wsCode);
+    ws?.close(1000);
     this.feed.closed(code, reason);
   }
 

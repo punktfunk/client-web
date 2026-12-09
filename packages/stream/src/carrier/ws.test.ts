@@ -22,6 +22,8 @@ class FakeSocket {
     this.sent.push(decode(b)!);
   }
   close(code: number) {
+    // As WHATWG's `close(code)` does: a page may close only with 1000 or 3000–4999.
+    if (code !== 1000 && (code < 3000 || code > 4999)) throw new DOMException("bad close code", "InvalidAccessError");
     this.closedWith = code;
     this.readyState = 3;
   }
@@ -119,10 +121,10 @@ test("a socket that drops without a close code is a lost connection", async (t) 
   assert.deepEqual(got.slice(1), ["closed -1 host connection lost"]);
 });
 
-test("a message the codec refuses closes the bridge", async (t) => {
+test("a message the codec refuses closes the bridge, and the engine hears of it", async (t) => {
   const { ws, got } = await opened(t);
   ws.deliver(new Uint8Array([9, 1]));
-  assert.equal(ws.closedWith, 1002);
+  assert.equal(ws.closedWith, 1000);
   assert.deepEqual(got.slice(1), ["closed -1 "]);
 });
 
