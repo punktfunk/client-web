@@ -889,9 +889,10 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
     }
 }
 
-/// Drain the ring, run FEC/decrypt/reassembly, and hand each finished access unit to the page;
-/// play whatever rumble is due. Returns how many units were delivered. Called as datagrams land,
-/// once per burst, and once per `requestAnimationFrame`.
+/// Drain the ring, FEC-check and reassemble it, and hand each finished access unit to the page;
+/// the media arrives unsealed, so nothing is decrypted here. Send the host the recovery asks and
+/// the bitrate driver's report windows, and play whatever rumble is due. Returns how many units
+/// were delivered. Called as datagrams land, once per burst, and once per `requestAnimationFrame`.
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_session_pump() -> u32 {
     crate::rumble::pump();
@@ -993,10 +994,18 @@ pub extern "C" fn pf_session_pump() -> u32 {
         if let Some(abr) = abr.as_mut() {
             let drops = u64::from(crate::transport::pf_rx_dropped());
             // Live is the control stream's lifetime: its close resets the session.
-            abr.tick(session, drops, |kbps| {
-                send(&SetBitrate { bitrate_kbps: kbps });
-                true
-            });
+            abr.tick(
+                session,
+                drops,
+                asks,
+                |kbps| {
+                    send(&SetBitrate { bitrate_kbps: kbps });
+                    true
+                },
+                |fb| {
+                    send_feedback(fb);
+                },
+            );
         }
         delivered
     })

@@ -3,14 +3,17 @@
 //! [`Abr`], each access unit and each control frame it reads goes in, and each pump ticks it.
 //!
 //! No clock handshake runs in a browser and the page asks for no probe burst, so loss, the
-//! session's counters and the host's acks drive it.
+//! session's counters and the host's acks drive it. Each tick sends the host the report windows
+//! it closes, and the link rate and shape it moves, as feedback datagrams.
 
+use crate::recovery::Asks;
 use punktfunk_core::abr::feed::{Facts, Feed, Inputs};
 use punktfunk_core::abr::Action;
 use punktfunk_core::audio::{plan_audio_budget, AudioLayout, AudioTier};
 use punktfunk_core::config::Mode;
 use punktfunk_core::hud::RateCut;
 use punktfunk_core::packet::USER_FLAG_REPEAT;
+use punktfunk_core::quic::v2::dgram::Feedback;
 use punktfunk_core::quic::v2::msg::V2Message;
 use punktfunk_core::quic::{
     AckReason, BitrateChanged, HostLink, HostTiming, LinkFacts, Welcome, HOST_CAP2_RAMP,
@@ -180,8 +183,16 @@ impl Abr {
     }
 
     /// Tick the driver with what was read since the last pump, and send what it asks for.
-    /// `send` writes a `SetBitrate` and says whether the control stream took it.
-    pub fn tick(&mut self, session: &mut Session, ring_drops: u64, send: impl FnMut(u32) -> bool) {
+    /// `send` writes a `SetBitrate` and says whether the control stream took it; `feedback`
+    /// sends a datagram for each closed window and each level that moved.
+    pub fn tick(
+        &mut self,
+        session: &mut Session,
+        ring_drops: u64,
+        asks: &mut Asks,
+        send: impl FnMut(u32) -> bool,
+        feedback: impl FnMut(&Feedback),
+    ) {
         let s = std::mem::take(&mut self.since);
         let tick = self.feed.tick(Inputs {
             // No clock offset: the driver reads no one-way delay. The shard delays are drained
@@ -194,7 +205,7 @@ impl Abr {
             probe_active: false,
             ..s.into_inputs()
         });
-        let unsent = apply(tick.actions, send);
+        let unsent = apply(tick.actions, asks, send, feedback);
         let d = &mut self.feed.driver;
         for kbps in unsent.requests {
             d.on_request_dropped(kbps);
@@ -219,8 +230,14 @@ struct Unsent {
     probes: u32,
 }
 
-/// Send what a tick asked for, in order.
-fn apply(actions: Vec<Action>, mut send: impl FnMut(u32) -> bool) -> Unsent {
+/// Send what a tick asked for, in order. A closed window, a moved link rate and a moved shape
+/// each go out as a feedback datagram; `asks` keeps them as levels for every later one.
+fn apply(
+    actions: Vec<Action>,
+    asks: &mut Asks,
+    mut send: impl FnMut(u32) -> bool,
+    mut feedback: impl FnMut(&Feedback),
+) -> Unsent {
     let mut unsent = Unsent::default();
     for action in actions {
         match action {
@@ -231,13 +248,36 @@ fn apply(actions: Vec<Action>, mut send: impl FnMut(u32) -> bool) -> Unsent {
             }
             // The page asks for no burst: each goes back unsent.
             Action::Probe { .. } => unsent.probes += 1,
-            // The window report, frame shape and link rate ride `Feedback`'s levels, which the
-            // page does not send. Only a burst raises `Keyframe` and `AbandonProbe`.
-            Action::Report { .. }
-            | Action::Shape(_)
-            | Action::LinkRate(_)
-            | Action::Keyframe
-            | Action::AbandonProbe => {}
+            Action::Report {
+                loss_ppm,
+                dead_ppm,
+                packets_received,
+                head,
+                mid,
+                tail,
+                sock_drops,
+            } => feedback(&asks.window(Feedback {
+                loss_ppm,
+                dead_ppm,
+                packets_received,
+                head,
+                mid,
+                tail,
+                sock_drops,
+                ..Feedback::default()
+            })),
+            Action::LinkRate(kbps) => {
+                if let Some(fb) = asks.link(kbps) {
+                    feedback(&fb);
+                }
+            }
+            Action::Shape(shape) => {
+                if let Some(fb) = asks.shape(shape) {
+                    feedback(&fb);
+                }
+            }
+            // Only a burst raises these; the page asks for none.
+            Action::Keyframe | Action::AbandonProbe => {}
         }
     }
     unsent
@@ -308,10 +348,15 @@ mod tests {
         };
         let actions = vec![Action::LinkRate(100_000), Action::SetBitrate(12_000), probe];
         let mut sent = Vec::new();
-        let open = apply(actions.clone(), |kbps| {
-            sent.push(kbps);
-            true
-        });
+        let open = apply(
+            actions.clone(),
+            &mut Asks::default(),
+            |kbps| {
+                sent.push(kbps);
+                true
+            },
+            |_| {},
+        );
         assert_eq!(sent, vec![12_000]);
         assert_eq!(
             open,
@@ -320,7 +365,7 @@ mod tests {
                 probes: 1
             }
         );
-        let closed = apply(actions, |_| false);
+        let closed = apply(actions, &mut Asks::default(), |_| false, |_| {});
         assert_eq!(
             closed,
             Unsent {
@@ -328,5 +373,60 @@ mod tests {
                 probes: 1
             }
         );
+    }
+
+    /// A closed window goes out numbered with its fields, and a moved shape or link rate goes
+    /// out at once; a repeat sends nothing. Every later datagram, an ask's too, carries them.
+    #[test]
+    fn a_window_and_its_levels_ride_every_feedback() {
+        let report = Action::Report {
+            loss_ppm: 20_000,
+            dead_ppm: 5_000,
+            packets_received: 900,
+            head: 3,
+            mid: 1,
+            tail: 2,
+            sock_drops: 4,
+        };
+        let actions = vec![
+            report,
+            Action::Shape(1),
+            Action::Shape(1),
+            Action::LinkRate(800_000),
+            Action::LinkRate(800_000),
+        ];
+        let mut asks = Asks::default();
+        let mut sent = Vec::new();
+        apply(actions, &mut asks, |_| true, |fb| sent.push(*fb));
+        let window = Feedback {
+            window: 1,
+            loss_ppm: 20_000,
+            dead_ppm: 5_000,
+            packets_received: 900,
+            head: 3,
+            mid: 1,
+            tail: 2,
+            sock_drops: 4,
+            ..Feedback::default()
+        };
+        let levels = Feedback {
+            shape: 1,
+            link_kbps: 800_000,
+            ..window
+        };
+        assert_eq!(
+            sent,
+            vec![window, Feedback { shape: 1, ..window }, levels],
+            "one datagram each, none of them an ask"
+        );
+        let rfi = asks.ask(crate::recovery::Ask::Rfi(3, 5), Instant::now());
+        let asked = Feedback {
+            ask: 1,
+            invalidate: Some((3, 5)),
+            ..levels
+        };
+        assert_eq!(rfi, asked, "no acked frames, and a wave heals");
+        apply(vec![report], &mut asks, |_| true, |fb| sent.push(*fb));
+        assert_eq!(sent[3], Feedback { window: 2, ..asked }, "the next window");
     }
 }
