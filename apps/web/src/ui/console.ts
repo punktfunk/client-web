@@ -36,6 +36,7 @@ import {
   type ProfilePick,
   reqOf,
   type ScreenTargets,
+  settings,
   statusOf,
   tizen,
   tvBack,
@@ -45,6 +46,7 @@ import { getLocale } from "../paraglide/runtime.js";
 import { CjkFonts, familyFor } from "./cjk-font.ts";
 import { FrameMeter, type Row, type Step, Sweep, table } from "./console-cost.ts";
 import { hostRow, originFor } from "./console-hosts.ts";
+import { pageSettings, startMode } from "./console-settings.ts";
 import { coverBytes } from "./cover.ts";
 import type { Actions, HostCard, Screen, Ui } from "./types.ts";
 
@@ -151,6 +153,8 @@ export class ConsoleUi implements Ui {
   /** The console's Auto-wake setting, which the Home rows carry: off, OK dials a sleeping host
    *  without waking it. */
   private autoWake = savedSettings()["auto_wake"] !== false;
+  /** The settings snapshot the page last heard, the start values until the console sends one. */
+  private seen: Record<string, unknown> = {};
   /** The shelf the console was last handed, and which covers it already has. */
   private shelf: string | null = null;
   private gamesSent = "";
@@ -428,14 +432,16 @@ export class ConsoleUi implements Ui {
     }
   }
 
-  /** What the console starts from. The reduced interface is a start-time fact: the console
-   *  reads its settings again only when the player changes one. */
+  /** What the console starts from: its saved settings, with the page's size, rate and bitrate
+   *  over them, because the page's stream reads those. The reduced interface is a start-time
+   *  fact: the console reads its settings again only when the player changes one. */
   private startSettings(): Record<string, unknown> {
-    const saved = savedSettings();
-    if (this.boot) return { ...saved, [REDUCED_KEY]: this.boot.reduced };
+    const start = { ...savedSettings(), ...startMode(settings.get()) };
+    this.seen = start;
+    if (this.boot) return { ...start, [REDUCED_KEY]: this.boot.reduced };
     // A set's graphics chip is far slower than its panel, as on the kit's other TV hosts. The
     // kit learns this default at the next pin; until then the page says it.
-    return tizen() ? { [REDUCED_KEY]: true, ...saved } : saved;
+    return tizen() ? { [REDUCED_KEY]: true, ...start } : start;
   }
 
   // --- what a frame costs ---------------------------------------------------------------------
@@ -931,7 +937,9 @@ export class ConsoleUi implements Ui {
       } catch {
         // A private window: the settings last this visit.
       }
-      this.actions?.setSettings(pageSettings(e.settings));
+      const patch = pageSettings(e.settings, this.seen);
+      this.seen = e.settings;
+      if (Object.keys(patch).length > 0) this.actions?.setSettings(patch);
       const autoWake = e.settings["auto_wake"] !== false;
       if (autoWake !== this.autoWake) {
         this.autoWake = autoWake;
@@ -1310,21 +1318,4 @@ function savedSettings(): Record<string, unknown> {
   } catch {
     return {};
   }
-}
-
-/** The part of the console's settings the page's own stream reads: size, rate and bitrate. */
-function pageSettings(s: Record<string, unknown>): { width?: number; height?: number; fps?: number; bitrateKbps?: number } {
-  const n = (k: string) => (typeof s[k] === "number" ? (s[k] as number) : undefined);
-  const out: { width?: number; height?: number; fps?: number; bitrateKbps?: number } = {};
-  const width = n("width");
-  const height = n("height");
-  const fps = n("refresh_hz");
-  const bitrate = n("bitrate_kbps");
-  if (width !== undefined && height !== undefined) {
-    out.width = width;
-    out.height = height;
-  }
-  if (fps) out.fps = fps;
-  if (bitrate !== undefined) out.bitrateKbps = bitrate;
-  return out;
 }
