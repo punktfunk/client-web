@@ -410,8 +410,9 @@ unsafe extern "C" {
     fn pf_video_au(ptr: *const u8, len: u32, pts_us: f64, key: i32, flags: u32);
     /// The negotiated format, once `ServerHello` has been read.
     fn pf_video_config(codec: u32, width: u32, height: u32, depth: u32, hdr: u32, full_range: u32);
-    /// The host said why it is closing. `reason` is UTF-8, borrowed for the call.
-    fn pf_refused(code: u32, reason: *const u8, len: u32);
+    /// The host said why it is closing: `said` is JSON for the page's `hostSaid`
+    /// (`said_json`). UTF-8, borrowed for the call.
+    fn pf_refused(code: u32, said: *const u8, len: u32);
     /// The session runs on another host of this box: dial `port` on the address dialed,
     /// pinning `cert_hash` (64 hex characters, borrowed for the call).
     fn pf_redirect(port: u32, cert_hash: *const u8, len: u32);
@@ -779,8 +780,9 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
         }
         Refused::TYPE => {
             if let Ok(r) = Refused::from_body(body) {
+                let said = said_json(&r.reason, &r.reason_id, &r.reason_params);
                 // SAFETY: the string is borrowed for a call into JavaScript that copies it.
-                unsafe { pf_refused(r.code, r.reason.as_ptr(), r.reason.len() as u32) };
+                unsafe { pf_refused(r.code, said.as_ptr(), said.len() as u32) };
             }
         }
         CursorShape::TYPE => {
@@ -816,27 +818,29 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
     }
 }
 
-/// The verdict as JSON for the page, which words it: the host's `english`, and when it named a
-/// message its `id` and the values that fill it. `None` when the player got their game.
+/// The verdict as JSON for the page (`said_json`). `None` when the player got their game.
 fn launch_notice(outcome: &LaunchOutcome) -> Option<String> {
     if !outcome.kind.needs_telling()
         || (outcome.message.is_empty() && outcome.message_id.is_empty())
     {
         return None;
     }
-    let params: serde_json::Map<String, serde_json::Value> = outcome
-        .message_params
+    Some(said_json(
+        &outcome.message,
+        &outcome.message_id,
+        &outcome.message_params,
+    ))
+}
+
+/// What the host said, as JSON for the page, which words it: its `english`, and when it named a
+/// message its `id` and the values that fill it. Always a string: a refusal with no words still
+/// carries its code to the page.
+fn said_json(english: &str, id: &str, params: &[(String, String)]) -> String {
+    let params: serde_json::Map<String, serde_json::Value> = params
         .iter()
         .map(|(name, value)| (name.clone(), value.clone().into()))
         .collect();
-    Some(
-        serde_json::json!({
-            "english": outcome.message,
-            "id": outcome.message_id,
-            "params": params,
-        })
-        .to_string(),
-    )
+    serde_json::json!({ "english": english, "id": id, "params": params }).to_string()
 }
 
 /// The host accepted: build the session the `ServerHello` describes and say we are ready.

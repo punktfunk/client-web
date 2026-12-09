@@ -84,8 +84,9 @@ function engineIn(kind: "needs-pairing" | "ready", bridge?: string, origin = ORI
   return { engine, mod: base, calls };
 }
 
-const refuse = (mod: Record<string, unknown>, code: number, reason: string) =>
-  (mod.__pfOnRefused as (code: number, reason: string) => void)(code, reason);
+/** The host's `Refused`, as `rust/session.rs` hands it over: its English, and the message it names. */
+const refuse = (mod: Record<string, unknown>, code: number, english: string, id = "", params = {}) =>
+  (mod.__pfOnRefused as (code: number, said: string) => void)(code, JSON.stringify({ english, id, params }));
 const close = (mod: Record<string, unknown>, code: number) =>
   (mod.__pfOnClosed as (code: number, reason: string) => void)(code, "");
 
@@ -151,7 +152,11 @@ test("a door's redirect dials the seat's plane once, with the credential bound t
   assert.ok(dialled.includes("https://192.168.1.21:9784/pf2"), "then the seat's own port");
 
   redirect(9785, seat);
-  assert.equal(engine.current.kind, "error", "a second redirect ends the connect");
+  assert.deepEqual(
+    engine.current,
+    { kind: "error", origin: ORIGIN, message: english("browser_reply_unreadable") },
+    "a second redirect ends the connect",
+  );
 });
 
 test("a request for access offers every codec this browser decodes", () => {
@@ -202,6 +207,30 @@ test("a session the page can't read ends as a version mismatch, not a hang", () 
   assert.equal(engine.current.kind, "error");
   assert.equal((engine.current as { skew?: boolean }).skew, true);
   assert.ok(calls.includes("_pf_session_reset") && calls.includes("_pf_wt_close"));
+});
+
+test("a refusal the host words by id alone reads in the page's words", () => {
+  const { engine, mod } = engineIn("ready");
+  engine.startStream({ width: 1280, height: 720 });
+  refuse(mod, 0x68, "", "reject_setup_failed");
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("reject_setup_failed") });
+});
+
+test("a close with no words names no code", () => {
+  for (const [code, said] of [[0x70, "ended_closed"], [-1, "ended_lost"]] as const) {
+    const { engine, mod } = engineIn("ready");
+    engine.startStream({ width: 1280, height: 720 });
+    close(mod, code);
+    assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english(said) }, `code ${code}`);
+  }
+});
+
+test("a browser without WebTransport and no bridge is told so", (t: TestContext) => {
+  t.after(() => Object.assign(globalThis, { WebTransport: FakeTransport }));
+  Reflect.deleteProperty(globalThis, "WebTransport");
+  const { engine } = engineIn("ready");
+  engine.startStream({ width: 1280, height: 720 });
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("browser_wt_refused") });
 });
 
 test("an approval whose seat isn't up ends paired, not refused", async () => {
@@ -317,7 +346,7 @@ test("a codec this browser can't decode gives way to another on offer, once each
 
   // H.264 fails too: nothing is left, and HEVC is not offered again.
   undecodable(0x01);
-  assert.equal(engine.current.kind, "error");
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("ended_no_codec", { codec: "H.264" }) });
   assert.deepEqual(offers, [0x03, 0x01]);
 
   // A stream the player starts offers every codec again.

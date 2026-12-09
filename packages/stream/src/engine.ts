@@ -33,7 +33,7 @@ import { type Feed, wasmFeed } from "./carrier/feed.ts";
 import { WtCarrier } from "./carrier/wt.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { passFor, TooMany } from "./pass.ts";
-import { launchNotice, words } from "./words.ts";
+import { hostSaid, words } from "./words.ts";
 
 export type { AudioSnapshot, AudioState } from "./audio.ts";
 export type { MicState } from "./mic.ts";
@@ -401,10 +401,10 @@ export class Engine {
     mod.__pfOnDeviceFailed = () => this.onDeviceFailed();
     mod.__pfOnCtlReady = () => this.onControlStream();
     mod.__pfOnClosed = (code, reason) => this.onClosed(code, reason);
-    mod.__pfOnRefused = (code, reason) => this.onClosed(code, reason);
+    mod.__pfOnRefused = (code, said) => this.onClosed(code, hostSaid(said));
     mod.__pfOnRedirect = (port, certHash) => this.onRedirect(port, certHash);
     mod.__pfOnLaunchNotice = (verdict) => {
-      this.launchNotice = { text: launchNotice(verdict), at: performance.now() };
+      this.launchNotice = { text: hostSaid(verdict), at: performance.now() };
     };
     mod.__pfOnRumble = (pad, low, high, lt, rt, ms) => playRumble(navigator.getGamepads(), pad, low, high, lt, rt, ms);
     mod.__pfOnCursorShape = (serial, w, h, hx, hy, rgba) => this.cursor.shape(serial, w, h, hx, hy, rgba);
@@ -738,8 +738,8 @@ export class Engine {
   }
 
   /** The browser decodes the stream's codec under no acceleration. Another codec on offer takes
-   *  over, once per codec per stream the player starts. With none left the stream ends, and the
-   *  title keeps running on the host, as on a Leave. */
+   *  over, once per codec per stream the player starts. With none left the stream ends, naming
+   *  the last codec, and the title keeps running on the host, as on a Leave. */
   private undecodable(codec: number): void {
     const origin = this.origin;
     if (!origin || (this.state.kind !== "streaming" && this.state.kind !== "starting")) return;
@@ -751,11 +751,7 @@ export class Engine {
     }
     this.stopSession();
     // `error` before the close, so the close it answers with finds nothing left to report.
-    this.set({
-      kind: "error",
-      origin,
-      message: "this browser can't decode the host's video. Try another browser, or turn on hardware acceleration in this one",
-    });
+    this.set({ kind: "error", origin, message: words.ended_no_codec({ codec: CODEC_NAME[codec] ?? "" }) });
     this.mod._pf_wt_close?.();
   }
 
@@ -796,7 +792,7 @@ export class Engine {
     if (!origin || !opts || (kind !== "starting" && kind !== "awaiting-approval")) return;
     if (this.seatPlane || certHash.length !== 64) {
       this.stopSession();
-      return this.set({ kind: "error", origin, message: "the host sent this stream elsewhere twice" });
+      return this.set({ kind: "error", origin, message: words.browser_reply_unreadable() });
     }
     if (kind === "awaiting-approval") {
       this.knockSince = 0;
@@ -1247,7 +1243,8 @@ export class Engine {
     if (!carrier || !opening) {
       if (fallback) return fallback();
       carrierHint.delete(origin);
-      const said = kind === "ws" ? words.browser_bridge_unopened() : words.browser_wt_refused();
+      // No carrier at all is a browser without WebTransport and a target without the bridge.
+      const said = carrier && kind === "ws" ? words.browser_bridge_unopened() : words.browser_wt_refused();
       return this.set({ kind: "error", origin, message: said });
     }
     if (fallback) this.silence = setTimeout(() => this.mod.__pfCarrier === carrier && fallback(), WT_SILENCE_MS);
@@ -1398,12 +1395,14 @@ export class Engine {
       this.set({ kind: "forgotten", origin });
       return;
     }
+    // The code goes to the log a player sends, never to the screen.
+    if (!said) console.warn("punktfunk: session closed", code);
     const message =
       code === CLOSE.HOST_POWER
         ? words.reject_host_power()
         : code === CLOSE.ACCESS_EXPIRED
           ? words.reject_access_expired()
-          : said || (code < 0 ? "the connection was lost" : `the host closed the session (code ${code})`);
+          : said || ended(code);
     this.stopSession();
     this.set({ kind: "error", origin, message });
   }
@@ -1669,6 +1668,9 @@ function withStr<T>(mod: PunktfunkModule, strings: string[], f: (...args: number
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** A connection that ended with no words: lost on the way, or closed by the host. */
+const ended = (code: number): string => (code < 0 ? words.ended_lost() : words.ended_closed());
 
 /** The Keyboard Lock API, where the browser has it (Chromium). */
 const keyboardLock = (): { lock?: () => Promise<void>; unlock?: () => void } | undefined =>

@@ -200,13 +200,14 @@ export interface PunktfunkModule {
   /** The connection closed. `code` is the host's application close code (`-1` for a transport
    *  failure) and `reason` its text, if the host gave one. */
   __pfOnClosed?: (code: number, reason: string) => void;
-  /** The host said why it is closing, on the control plane (`Refused`). Comes before the close. */
-  __pfOnRefused?: (code: number, reason: string) => void;
+  /** The host said why it is closing, on the control plane (`Refused`). Comes before the close.
+   *  `said` is JSON, see `hostSaid`. */
+  __pfOnRefused?: (code: number, said: string) => void;
   /** The host's `Redirect`: dial `port` on the same address, pinning `certHash`, and say `Hello`
    *  there. */
   __pfOnRedirect?: (port: number, certHash: string) => void;
   /** The host's verdict on a launch that did not give the player their game: JSON, see
-   *  `launchNotice`. */
+   *  `hostSaid`. */
   __pfOnLaunchNotice?: (verdict: string) => void;
   /** Datagrams have landed in the ring: pump the session now rather than at the next frame. */
   __pfOnData?: () => void;

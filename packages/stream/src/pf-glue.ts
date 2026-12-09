@@ -291,9 +291,9 @@ mergeInto(LibraryManager.library, {
   pf_refused: function (code: number, ptr: number, len: number): void {
     // After `pf_ctl_recv` returns: the engine tears the session down in answer, and doing that
     // from inside the call that holds it aborts the module.
-    const reason = UTF8ToString(ptr, len);
+    const said = UTF8ToString(ptr, len);
     queueMicrotask(function () {
-      if (Module.__pfOnRefused) Module.__pfOnRefused(code, reason);
+      if (Module.__pfOnRefused) Module.__pfOnRefused(code, said);
     });
   },
 

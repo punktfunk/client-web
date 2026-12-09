@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hostWord, launchNotice, setWords, words } from "./words.ts";
+import { hostSaid, hostWord, setWords, words } from "./words.ts";
 import { useEnglish } from "./words.testing.ts";
 
 test("a message nobody installed reads as its key", () => {
@@ -13,7 +13,7 @@ test("a message nobody installed reads as its key", () => {
 
 test("a launch verdict reads by its message id, else as the host sent it", () => {
   useEnglish();
-  const sent = (v: object) => launchNotice(JSON.stringify(v));
+  const sent = (v: object) => hostSaid(JSON.stringify(v));
   assert.equal(
     sent({ english: "x", id: "launch_closed_at_once", params: { title: "Hades", seconds: "3" } }),
     "Couldn't start Hades — it closed again after 3 s.",
@@ -25,5 +25,5 @@ test("a launch verdict reads by its message id, else as the host sent it", () =>
     "The host's English",
     "a value the message reads is missing",
   );
-  assert.equal(launchNotice("not json"), "not json");
+  assert.equal(hostSaid("not json"), "not json");
 });

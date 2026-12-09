@@ -72,6 +72,10 @@ export interface Words {
   reject_denied(): string;
   reject_superseded(): string;
   reject_wire_version(): string;
+  ended_lost(): string;
+  ended_closed(): string;
+  ended_no_codec(p: { codec: string }): string;
+  pair_failed(): string;
   browser_overlay_carrier_ws(): string;
   browser_notice_no_hdr(): string;
   browser_codec_fallback(p: { from: string; to: string }): string;
@@ -114,10 +118,10 @@ export const words = new Proxy({} as Words, {
   },
 });
 
-/** A launch verdict as `rust/session.rs` hands it over — JSON of the host's `english`, and its
- *  message `id` and `params` when it named one — as the sentence for the player. Anything that
- *  does not parse reads as it came. */
-export function launchNotice(json: string): string {
+/** A launch verdict or a refusal as `rust/session.rs` hands it over — JSON of the host's
+ *  `english`, and its message `id` and `params` when it named one — as the sentence for the
+ *  player. Anything that does not parse reads as it came. */
+export function hostSaid(json: string): string {
   try {
     const said = JSON.parse(json) as { english?: string; id?: string; params?: Record<string, string> };
     return hostWord(said.id, said.params, said.english ?? "");

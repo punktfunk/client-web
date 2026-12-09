@@ -44,8 +44,10 @@ export class WtCarrier implements Carrier {
       },
       (e) => {
         // WebKit rejects here on any close by the host, with nothing attached — not even the
-        // close code. `Refused` on a stream is what carries the reason in that engine.
-        if (live()) this.feed.closed(-1, (e as { message?: string }).message ?? "");
+        // close code. `Refused` on a stream carries the reason; the browser's text is for the log.
+        if (!live()) return;
+        console.warn("punktfunk: WebTransport closed:", (e as { message?: string })?.message);
+        this.feed.closed(-1, "");
       },
     );
     return new Promise((resolve, reject) => {
