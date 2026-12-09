@@ -160,6 +160,8 @@ export class ConsoleUi implements Ui {
   private gamesSent = "";
   /** The titles last pushed. A refresh replaces the list, and the same count can hold others. */
   private entriesSent: readonly LibraryEntry[] = [];
+  /** The covers asked for on this shelf, a failed one included. A new shelf or a re-asked
+   *  library clears it. */
   private artSent = new Set<string>();
   /** A step the console asked for that waits on the engine: a PIN for a pairing it must dial
    *  first, a request for access, a title to start once the host is ready. */
@@ -766,7 +768,7 @@ export class ConsoleUi implements Ui {
   }
 
   /** The library for the host the engine is on: its titles, their covers, what is running, and
-   *  its card's screens. */
+   *  its card's screens. Each cover is fetched once per shelf. */
   private library(s: Extract<Screen, { kind: "library" }>): void {
     // The console reaches a library only through a host it connected to, so it has a shelf.
     if (s.origin === null) return;
@@ -832,7 +834,7 @@ export class ConsoleUi implements Ui {
           const bytes = (await coverBytes(blob)) ?? new Uint8Array(await blob.arrayBuffer());
           if (this.shelf === origin) this.covers.push([origin, id, bytes]);
         } catch {
-          this.artSent.delete(id);
+          // A cover that fails stays asked for: a redraw is not a retry, a new shelf is.
         }
       });
     }
