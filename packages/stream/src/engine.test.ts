@@ -244,6 +244,26 @@ test("a connect left before its host answers says nothing afterwards", async () 
   }
 });
 
+test("a new connect ends the last one's session and closes its carrier", () => {
+  const { engine, calls } = engineIn("ready");
+  engine.startStream({ width: 1280, height: 720 });
+  let detached = 0;
+  Object.assign(engine, { input: { detach: () => detached++ } });
+  const fetched = globalThis.fetch;
+  globalThis.fetch = () => new Promise<Response>(() => {});
+  try {
+    const before = calls.length;
+    void engine.connect("https://192.168.1.32:47990");
+    const since = calls.slice(before);
+    assert.ok(since.includes("_pf_wt_close"), "the last carrier is closed");
+    assert.ok(since.includes("_pf_session_reset"));
+    assert.equal(detached, 1, "its input lets go of the host");
+  } finally {
+    engine.disconnect();
+    globalThis.fetch = fetched;
+  }
+});
+
 test("a session the page can't read ends as a version mismatch, not a hang", () => {
   const { engine, mod, calls } = engineIn("ready");
   engine.startStream({ width: 1280, height: 720 });

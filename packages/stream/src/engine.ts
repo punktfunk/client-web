@@ -592,7 +592,6 @@ export class Engine {
         // What is stored names a pairing the host no longer honours; keeping it would route the
         // reconnect back through the credential the host just refused.
         pf.hosts.unpair(origin);
-        this.mod._pf_wt_close?.();
         void this.connect(this.target ?? origin, { expectFingerprint: this.expect });
         return;
       }
@@ -627,7 +626,6 @@ export class Engine {
     }
     const known = pf.hosts.fingerprint(origin) ?? this.expect;
     pf.hosts.unpair(origin);
-    this.mod._pf_wt_close?.();
     void this.connect(this.target ?? origin, { expectFingerprint: known });
   }
 
@@ -992,7 +990,7 @@ export class Engine {
    * reconnect goes with it.
    */
   disconnect(quit = false): void {
-    this.stopSession();
+    // Closed here for the code: `reset` closes with 0.
     this.mod._pf_wt_close?.(quit ? CLOSE.QUIT : 0);
     this.pendingPin = null;
     this.pendingKnock = null;
@@ -1114,10 +1112,12 @@ export class Engine {
   }
 
   // --- internals -----------------------------------------------------------------------
+  /** The last connection goes whole: its session and pipes, then its carrier, closed with 0 so a
+   *  title keeps running. A closed carrier says nothing more, so nothing of it reaches the next
+   *  connect. */
   private reset(): void {
-    // Drop the wasm session too, or a second connect keeps the old phase and streams a
-    // torn-down decoder (black until reload).
-    this.mod._pf_session_reset?.();
+    this.stopSession();
+    this.mod._pf_wt_close?.();
     this.origin = null;
     this.plane = null;
     this.seatPlane = null;
