@@ -1225,7 +1225,8 @@ export class ConsoleUi implements Ui {
 
   /** Wake a host and keep the console's wake card current: seconds while the page's own wake
    *  polls it, then online (the console connects by itself if asked to) or timed out. A wake
-   *  that never went out takes the card down; the page's toast says why. */
+   *  that never went out takes the card down; the page's toast says why. Online without a
+   *  connect, the card goes after 1.5 s, unless another wake has replaced it. */
   private startWake(req: ConsoleReq, key: string, origin: string, then: boolean): void {
     this.endWake(false);
     const name = this.hosts.find((h) => h.origin === origin)?.name ?? key;
@@ -1240,7 +1241,11 @@ export class ConsoleUi implements Ui {
       if (online || timedOut) {
         clearInterval(w.timer);
         // Online without a connect to follow: the card has said so, and goes.
-        if (online && !then) window.setTimeout(() => this.endWake(true), 1500);
+        if (online && !then) {
+          window.setTimeout(() => {
+            if (this.waking === w) this.endWake(true);
+          }, 1500);
+        }
       }
     };
     const waking = { req, key, origin, name, then, since, timer: window.setInterval(tick, 1000) };
