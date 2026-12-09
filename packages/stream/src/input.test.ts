@@ -346,6 +346,21 @@ test("Meta's release lets go of the keys pressed under it, not those held before
   assert.deepEqual(sent, ["1:87"]);
 });
 
+test("detaching lets go of what the host holds", () => {
+  const { sent, pipe, key } = keyPipe();
+  key("KeyA", true, PICTURE);
+  // A finger on the picture, in touch slot 0.
+  (pipe as unknown as { touches: Map<number, number> }).touches.set(7, 0);
+  const doc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { pointerLockElement: null };
+  try {
+    pipe.detach();
+  } finally {
+    (globalThis as { document?: unknown }).document = doc;
+  }
+  assert.deepEqual(sent, ["0:65", "1:65", "11:0"]);
+});
+
 test("a lost focus lets go of keys and pads", () => {
   const { sent, pipe, key } = keyPipe();
   const internals = pipe as unknown as { arrive(g: unknown): void; release(): void };

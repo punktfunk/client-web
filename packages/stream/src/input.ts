@@ -277,11 +277,15 @@ export class InputPipe {
     c.focus();
   }
 
+  /** The host lets go of every key, button, pad and finger, then every listener goes. After the
+   *  session ended those sends go nowhere. */
   detach(): void {
+    this.release();
+    for (const slot of this.touches.values()) this.mod._pf_input(KIND.TOUCH_UP, slot, 0, 0, 0);
+    this.touches.clear();
     for (const f of this.off.splice(0)) f();
     for (const pad of [...this.padState.keys()]) this.leave(pad);
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
-    this.touches.clear();
   }
 
   /**

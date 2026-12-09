@@ -857,12 +857,18 @@ export class Engine {
 
   /**
    * Change what can change without a new engine. The pointer mode and the deadzone reach the
-   * live input pipe at once; the video backend and whether audio plays are read when the next
-   * session starts, because both own a pipeline that cannot be swapped under a running decoder.
+   * live input pipe at once. Input turned off lets go of the host and detaches; the frame loop
+   * attaches it again once it is back on. The video backend and whether audio plays are read when
+   * the next session starts, because both own a pipeline that cannot be swapped under a running
+   * decoder.
    */
   configure(next: Partial<TunableOptions>): void {
     const was = this.tunable;
     this.tunable = { ...was, ...next };
+    if (!this.tunable.captureInput && this.input) {
+      this.input.detach();
+      this.input = null;
+    }
     this.input?.tune({
       pointer: this.tunable.pointer,
       deadzone: this.tunable.deadzone,

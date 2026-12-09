@@ -263,6 +263,17 @@ test("a new connect ends the last one's session and closes its carrier", () => {
   }
 });
 
+test("input turned off mid-stream lets go of the host", () => {
+  const { engine } = engineIn("ready");
+  let detached = 0;
+  Object.assign(engine, { input: { detach: () => detached++, tune() {} } });
+  engine.configure({ pointer: "capture", deadzone: 0.1 });
+  assert.equal(detached, 0, "other options leave input attached");
+  engine.configure({ captureInput: false });
+  assert.equal(detached, 1);
+  assert.equal((engine as unknown as { input: unknown }).input, null, "the frame loop builds a new pipe when it is back on");
+});
+
 test("a session the page can't read ends as a version mismatch, not a hang", () => {
   const { engine, mod, calls } = engineIn("ready");
   engine.startStream({ width: 1280, height: 720 });
