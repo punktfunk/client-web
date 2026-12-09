@@ -24,10 +24,12 @@ pub enum Plane {
     Hijacked,
 }
 
-/// A TLS server on a loopback port: its port, its certificate's pin, and what it was asked.
+/// A TLS server on a loopback port: its port, its certificate's pin, the plane it publishes, and
+/// what it was asked.
 pub struct Up {
     pub port: u16,
     pub fp: [u8; 32],
+    pub plane: (u16, [u8; 32]),
     asked: Arc<Mutex<Vec<String>>>,
 }
 
@@ -251,5 +253,11 @@ async fn host(plane: Plane, publish: (u16, [u8; 32])) -> (Up, Option<serde_json:
     let port = listener.local_addr().unwrap().port();
     let server = axum_server::from_tcp_rustls(listener, tls).unwrap();
     tokio::spawn(server.serve(app.into_make_service()));
-    (Up { port, fp, asked }, copy)
+    let up = Up {
+        port,
+        fp,
+        plane: publish,
+        asked,
+    };
+    (up, copy)
 }

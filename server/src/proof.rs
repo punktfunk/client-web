@@ -288,19 +288,21 @@ async fn bound(addr: &str, outcome: Outcome) -> Outcome {
         } => (*fp, *plane_port, *plane_hash),
         _ => return outcome,
     };
-    match over_plane(addr, plane_port, plane_hash).await {
+    match plane_serves(addr, plane_port, plane_hash, fp).await {
         None => Outcome::Unreachable,
-        Some(copy) if serves(&copy, fp, plane_hash) => outcome,
-        Some(_) => {
+        Some(true) => outcome,
+        Some(false) => {
             tracing::warn!(host = %addr, "the plane serves another identity than the proof's");
             Outcome::Refused(NOT_A_HOST)
         }
     }
 }
 
-/// Whether the plane's own answer names `plane_hash`, signed by the identity `fp`.
-fn serves(copy: &Bytes, fp: [u8; 32], plane_hash: [u8; 32]) -> bool {
-    matches!(attested(copy.clone(), Some(fp)), Outcome::Host { plane_hash: h, .. } if h == plane_hash)
+/// Whether the plane at `addr:port`, pinned to `hash`, serves an answer naming `hash` signed by
+/// the identity `fp`. `None` when it doesn't answer in time.
+pub async fn plane_serves(addr: &str, port: u16, hash: [u8; 32], fp: [u8; 32]) -> Option<bool> {
+    let copy = over_plane(addr, port, hash).await?;
+    Some(matches!(attested(copy, Some(fp)), Outcome::Host { plane_hash: h, .. } if h == hash))
 }
 
 /// `GET /api/v1/webtransport` over `/mgmt` on the plane at `addr:port`, pinned to `hash`, as a

@@ -184,10 +184,11 @@ const PAIRING_OVER: &str =
     "this page gives a browser three minutes to pair with a host. Connect again to try once more";
 const NOT_PUBLISHED: &str =
     "this page reaches only the host's own streaming port for a browser that isn't paired with it";
+const UNANSWERED: &str = "host did not answer";
 
 /// The first message picks the pool: tag 5 with a pass for this host, any port on it; or tag 6
-/// to pair, only to the plane the host published. The refusal is a close code and the page's
-/// sentence.
+/// to pair, only to the plane the host published, whose holder serves the identity this server
+/// holds for the host. The refusal is a close code and the page's sentence.
 async fn admission(
     socket: &mut WebSocket,
     target: &plane::Target,
@@ -214,6 +215,17 @@ async fn admission(
             };
             if published != Some((target.port, target.hash)) {
                 return Err((close_code::POLICY, NOT_PUBLISHED));
+            }
+            // The page pins the identity this server relayed the plane under: the plane's holder
+            // must serve that identity too, or this server's path to the host is someone else's.
+            let key = format!("{}:{}", a.to.addr, a.to.mgmt);
+            let Some(held) = a.identity.or_else(|| a.hosts.pin_at(&key)) else {
+                return Err((close_code::POLICY, NOT_PUBLISHED));
+            };
+            match crate::proof::plane_serves(&target.addr, target.port, target.hash, held).await {
+                Some(true) => {}
+                Some(false) => return Err((close_code::POLICY, NOT_PUBLISHED)),
+                None => return Err((close_code::AGAIN, UNANSWERED)),
             }
             let slot = pools
                 .pairing(a.who)
@@ -251,7 +263,7 @@ async fn session(mut socket: WebSocket, target: plane::Target, host: String, adm
         dialed => {
             let (reason, cause) = match dialed {
                 Ok(Err(e)) => ("host refused the session", format!("{e:#}")),
-                _ => ("host did not answer", "timed out".into()),
+                _ => (UNANSWERED, "timed out".into()),
             };
             tracing::warn!(host = %host, cause, "bridge dial did not connect");
             let _ = socket.send(close(close_code::ERROR, reason)).await;
@@ -488,7 +500,7 @@ fn close(code: u16, reason: &'static str) -> Message {
 mod tests {
     use super::*;
     use crate::config::Listed;
-    use crate::testing::plane;
+    use crate::testing::{plane, Plane};
     use std::net::SocketAddr;
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, Message as Ws};
 
@@ -503,18 +515,18 @@ mod tests {
     }
 
     async fn page_server(name: &str) -> Served {
-        serve_desk(name, crate::config::MGMT_PORT, [7; 32]).await
+        serve_desk(name, crate::config::MGMT_PORT, [7; 32], true).await
     }
 
-    /// This server on loopback, listing `desk` at 127.0.0.1:`mgmt` pinned to `fp`.
-    async fn serve_desk(name: &str, mgmt: u16, fp: [u8; 32]) -> Served {
+    /// This server on loopback, listing `desk` at 127.0.0.1:`mgmt`, pinned to `fp` or not.
+    async fn serve_desk(name: &str, mgmt: u16, fp: [u8; 32], pinned: bool) -> Served {
         let dir = std::env::temp_dir().join(format!("pf-bridge-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let desk = Listed {
             name: "desk".into(),
             addr: "127.0.0.1".into(),
             port: mgmt,
-            pin: Some(fp),
+            pin: pinned.then_some(fp),
         };
         let hosts = Hosts::new(vec![desk], &dir, true, crate::visitor::TEST).unwrap();
         let pass = hosts.lanes.passes.prove(None, fp);
@@ -849,13 +861,12 @@ mod tests {
         assert_eq!(close_code(&mut other).await, (1008, PASS_REFUSED.into()));
     }
 
-    /// A fake host's management API publishing this plane, and this server listing it.
-    async fn published_desk(name: &str) -> (Served, String) {
-        let (port, hash) = plane_accepting();
-        let mgmt =
-            crate::testing::upstream_publishing(crate::testing::Plane::Attested, (port, hash))
-                .await;
-        let s = serve_desk(name, mgmt.port, mgmt.fp).await;
+    /// A fake host whose plane serves its own answer as `plane` says, and this server listing it,
+    /// pinned or not.
+    async fn published_desk(name: &str, plane: Plane, pinned: bool) -> (Served, String) {
+        let mgmt = crate::testing::upstream(plane).await;
+        let (port, hash) = mgmt.plane;
+        let s = serve_desk(name, mgmt.port, mgmt.fp, pinned).await;
         (
             s,
             format!("/w/desk?port={port}&hash={}", crate::hosts::hex(&hash)),
@@ -865,7 +876,7 @@ mod tests {
     #[tokio::test]
     async fn the_pairing_pool_holds_four_at_once_and_twenty_an_hour() {
         punktfunk_core::tls::install_default_provider();
-        let (s, path) = published_desk("pairing").await;
+        let (s, path) = published_desk("pairing", Plane::Attested, true).await;
         let mut four = Vec::new();
         for i in 1..=4 {
             let mut ws = pairing(&s, &path, &format!("10.0.0.{i}")).await;
@@ -898,7 +909,7 @@ mod tests {
     #[tokio::test]
     async fn a_stranger_reaches_only_the_published_plane() {
         punktfunk_core::tls::install_default_provider();
-        let (s, path) = published_desk("published").await;
+        let (s, path) = published_desk("published", Plane::Attested, true).await;
         let hash = path.split("&hash=").nth(1).unwrap();
         let elsewhere = format!("/w/desk?port=9&hash={hash}");
         let mut ws = pairing(&s, &elsewhere, "10.0.0.1").await;
@@ -908,5 +919,23 @@ mod tests {
         // A pass holder may name any port on the host: this one is dialled, and nothing answers.
         let mut ws = paired(&s, &elsewhere, &[]).await;
         assert_eq!(close_code(&mut ws).await.0, 1011);
+    }
+
+    /// A listed host without a pin is pinned to the identity its first answer comes under. A
+    /// pairing goes on only when the plane's holder serves that identity too.
+    #[tokio::test]
+    async fn a_pairing_goes_only_to_a_plane_that_serves_the_identity_held() {
+        punktfunk_core::tls::install_default_provider();
+        for (plane, honest) in [(Plane::Hijacked, false), (Plane::Attested, true)] {
+            let (s, path) = published_desk(&format!("bound-{honest}"), plane, false).await;
+            let first = format!("http://{}/h/desk/api/v1/webtransport", s.at);
+            assert!(reqwest::get(first).await.unwrap().status().is_success());
+            let mut ws = pairing(&s, &path, "10.0.0.1").await;
+            if honest {
+                assert!(admitted(&mut ws).await);
+            } else {
+                assert_eq!(close_code(&mut ws).await, (1008, NOT_PUBLISHED.into()));
+            }
+        }
     }
 }
