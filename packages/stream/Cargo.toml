@@ -15,7 +15,7 @@ name = "punktfunk-client-web"
 path = "rust/main.rs"
 
 # The punktfunk crates follow the host's release tags, all three together: the client speaks that
-# release's wire. This is 58c163c29e, the head v0.49.0 is tagged from.
+# release's wire. This is 58c163c29e, whose crates v0.49.0 carries unchanged.
 [dependencies]
 anyhow = "1"
 # The device fingerprint: SHA-256 of the WebCrypto key's SPKI, which is what the host stores.
