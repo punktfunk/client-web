@@ -255,6 +255,8 @@ export class VideoPipe {
   private lastRebuildMs = -Infinity;
   /** A plane is being made: a second `configure` stores its numbers and leaves it to that call. */
   private planing = false;
+  /** The GPU went away while `planing`: the plane being made is on a dead device. */
+  private lostWhilePlaning = false;
   /** Planes that failed in a row since one last worked. */
   private planeRetries = 0;
   /** When `pending` left the decoder, for the overlay's display stage. */
@@ -308,6 +310,7 @@ export class VideoPipe {
     if (this.planing) return;
     if (!this.plane) {
       this.planing = true;
+      this.lostWhilePlaning = false;
       let made: Awaited<ReturnType<typeof createPlane>>;
       try {
         made = await createPlane(this.canvas, this.prefer, () => this.replane());
@@ -321,6 +324,11 @@ export class VideoPipe {
       }
       // Closed while the plane was made: it would outlive the pipe.
       if (this.closed) return made.plane.destroy();
+      if (this.lostWhilePlaning) {
+        made.plane.destroy();
+        this.stats.errors++;
+        return void this.retryPlane();
+      }
       this.plane = made.plane;
       this.backend = made.backend;
       this.stats.backend = made.backend;
@@ -353,7 +361,9 @@ export class VideoPipe {
   /** The plane's GPU state is gone: a new plane for the last `Welcome`, and a new decoder, which
    *  waits for a key frame. */
   private replane(): void {
-    if (this.closed || !this.plane) return;
+    if (this.closed) return;
+    // A device lost while its plane is being made: that plane is dropped once it arrives.
+    if (!this.plane) return void (this.lostWhilePlaning ||= this.planing);
     this.plane.destroy();
     this.plane = null;
     void this.configure(this.stats.codec, this.stats.width, this.stats.height);

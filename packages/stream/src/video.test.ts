@@ -171,9 +171,10 @@ class FakeDevice {
 
 /** Run `run` on a page whose `requestAdapter` answers null `gpu.failing` times, then hands out
  *  devices. The canvas is a WebGPU one: `getContext("webgl2")` is null on it, as on a real one. */
-const gpu = { failing: 0, devices: [] as FakeDevice[] };
+const gpu = { failing: 0, lostOnArrival: 0, devices: [] as FakeDevice[] };
 async function onGpu(run: (canvas: HTMLCanvasElement) => Promise<void>) {
   gpu.failing = 0;
+  gpu.lostOnArrival = 0;
   gpu.devices = [];
   Object.defineProperty(navigator, "gpu", {
     configurable: true,
@@ -185,6 +186,7 @@ async function onGpu(run: (canvas: HTMLCanvasElement) => Promise<void>) {
               requestDevice: async () => {
                 const device = new FakeDevice();
                 gpu.devices.push(device);
+                if (gpu.lostOnArrival-- > 0) device.lose();
                 return device;
               },
             },
@@ -218,6 +220,22 @@ test("a plane lost to the GPU is made again", async () => {
     assert.ok(gpu.devices[0]!.destroyed, "the lost plane's device is let go");
     assert.equal(decoders[1]!.state, "configured", "and a decoder on it");
     assert.equal(pipe.snapshot().errors, 2, "each refused plane is counted");
+    assert.deepEqual(refused, []);
+    pipe.close();
+  });
+});
+
+test("a plane whose device is lost as it arrives is made again", async () => {
+  browser = { decodes: () => true };
+  await onGpu(async (canvas) => {
+    const { pipe, refused } = stream(canvas);
+    await until(() => decoders.length === 1);
+    gpu.lostOnArrival = 1;
+    gpu.devices[0]!.lose();
+    await until(() => gpu.devices.length === 3);
+    await until(() => decoders.length === 2);
+    assert.ok(gpu.devices[1]!.destroyed, "the plane on the dead device is let go");
+    assert.equal(decoders[1]!.state, "configured", "a decoder on the third plane");
     assert.deepEqual(refused, []);
     pipe.close();
   });
