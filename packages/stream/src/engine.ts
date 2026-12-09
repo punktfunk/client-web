@@ -73,9 +73,9 @@ const carrierHint = new Map<string, CarrierKind>();
  *  carries one. */
 const WT_SILENCE_MS = 3000;
 
-/** How long `Offered` may last before the host is taken to have refused the credential. It
- *  closes the session without a message, so nothing else says so. */
-const OFFERED_GRACE_MS = 5000;
+/** How long a dial waits for the host's first answer — `Welcome`, a pairing's verdict or
+ *  `Pending` — before the host is taken not to answer: a native client's connect budget. */
+const DIAL_BUDGET_MS = 15_000;
 
 /** How long a request for access waits. The host gives up at 180 s and says so; this is the
  *  backstop for a host that never answers. */
@@ -316,7 +316,9 @@ export class Engine {
   private host: Host | null = null;
   private pairing = false;
   private settled = false;
-  private offeredSince = 0;
+  /** When the dial under way gives up on a host that has not answered, on `performance.now()`;
+   *  `0` with none. */
+  private dialBy = 0;
   private lastFrames = 0;
   private lastSecond = 0;
   /** What the input pipe was last told the stream measures; a reconfigure moves it. */
@@ -1128,7 +1130,6 @@ export class Engine {
     this.host = null;
     this.pairing = false;
     this.settled = false;
-    this.offeredSince = 0;
     this.knockSince = 0;
     this.pendingStream = null;
     clearTimeout(this.silence);
@@ -1181,7 +1182,8 @@ export class Engine {
   }
 
   /** Open the plane. Only after `onDeviceReady`: the wasm side must already hold the key's SPKI.
-   *  A paired host whose pass this page lacks gets one renewal first, which the bridge shows. */
+   *  A paired host whose pass this page lacks gets one renewal first, which the bridge shows. The
+   *  host's answer is due within `DIAL_BUDGET_MS` of the carrier's dial, the bridge's included. */
   private dial(renewed = false): void {
     const origin = this.origin;
     if (!origin || !this.plane) return;
@@ -1206,6 +1208,7 @@ export class Engine {
     const wt =
       this.planeHost !== "" &&
       (pin === "wt" || (!pin && "WebTransport" in globalThis && carrierHint.get(origin) !== "ws"));
+    this.dialBy = performance.now() + DIAL_BUDGET_MS;
     this.openCarrier(wt ? "wt" : "ws", port, hash);
   }
 
@@ -1221,8 +1224,6 @@ export class Engine {
     // pairing ceremony, before the host's own close lands — must not inherit its control stream.
     this.mod._pf_wt_close?.();
     clearTimeout(this.silence);
-    // Each dial has its own grace: the last one's clock would read this one as forgotten.
-    this.offeredSince = 0;
     const bridge = typeof this.target === "object" ? this.target?.bridge : undefined;
     const fallback = kind === "wt" && bridge && this.opts.carrier !== "wt" ? () => this.openCarrier("ws", port, hash) : null;
     this.fallback = fallback;
@@ -1412,10 +1413,11 @@ export class Engine {
     this.set({ kind: "error", origin, message });
   }
 
-  /** The session's pipes and its wasm state, torn down together. Idempotent. The wasm session
-   *  goes too: a refusal leaves it `Offered`, which would read as a forgotten pairing later. The
-   *  keyboard lock goes as well, so a page left fullscreen gives system keys back. */
+  /** The session's pipes, its wasm state and its dial's budget, torn down together. Idempotent.
+   *  The wasm session goes too, so the next dial starts from `Hello`, and the keyboard lock, so a
+   *  page left fullscreen gives system keys back. */
   private stopSession(): void {
+    this.dialBy = 0;
     this.mod._pf_session_reset?.();
     keyboardLock()?.unlock?.();
     this.mic?.stop();
@@ -1468,9 +1470,20 @@ export class Engine {
     const origin = this.origin;
     if (!origin) return;
     const phase = this.mod._pf_session_phase();
-
-    // Offered and going nowhere means the host did not accept the credential — most often
-    // because it has since unpaired this browser. It just closes, so nothing else says so.
+    // `Pending`: the host admitted this device and holds the dial, for an approval or while a
+    // profile's desktop starts. The dial is the host's to end from here.
+    const pending = phase === SESSION.OFFERED && (this.mod._pf_session_pending?.() ?? 0) > 0;
+    if (pending) this.dialBy = 0;
+    // A dial the host leaves unanswered ends as a native client's connect does, closed with QUIT
+    // so the host drops whatever it began. A pairing with its verdict waits on nothing.
+    const kind = this.state.kind;
+    const dialling = kind === "connecting" || kind === "starting" || kind === "awaiting-approval" || (kind === "pairing" && !this.settled);
+    if (dialling && this.dialBy && phase !== SESSION.LIVE && performance.now() > this.dialBy) {
+      this.stopSession();
+      this.mod._pf_wt_close?.(CLOSE.QUIT);
+      return this.set({ kind: "unreachable", origin });
+    }
+    // A request for access the host holds past its own limit and never answers.
     if (phase === SESSION.OFFERED && this.knockSince) {
       if (performance.now() - this.knockSince > KNOCK_BUDGET_MS) {
         this.knockSince = 0;
@@ -1480,19 +1493,9 @@ export class Engine {
       }
       return;
     }
-    // `Pending`: the host admitted this device and holds the dial, so nothing was forgotten.
-    if (phase === SESSION.OFFERED && !this.pairing && (this.mod._pf_session_pending?.() ?? 0) > 0) {
-      this.offeredSince = 0;
+    if (pending && !this.pairing) {
       if (this.unlocking && this.state.kind === "starting" && !this.state.opening) {
         this.set({ kind: "starting", origin, opening: true });
-      }
-      return;
-    }
-    if (phase === SESSION.OFFERED && !this.pairing) {
-      this.offeredSince ||= performance.now();
-      if (performance.now() - this.offeredSince > OFFERED_GRACE_MS) {
-        this.offeredSince = 0;
-        this.set({ kind: "forgotten", origin });
       }
       return;
     }
@@ -1504,7 +1507,7 @@ export class Engine {
       return;
     }
     if (phase !== SESSION.LIVE) return;
-    this.offeredSince = 0;
+    this.dialBy = 0;
     // A session went live on a plane the pending keys proved: from here on only they vouch.
     if (this.laterKeys && pf.hosts.pin(origin)?.next) {
       pf.hosts.remember(origin, { keys: this.laterKeys, next: undefined });

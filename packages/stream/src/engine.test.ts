@@ -103,8 +103,7 @@ test("a denied request says why, and does not read as a forgotten pairing", () =
     origin: ORIGIN,
     reason: "the request was denied on the host",
   });
-  // The session stays `Offered` after a refusal unless reset, and five seconds of that reads as
-  // "this host forgot you" — the wrong sentence for a request someone said no to.
+  // The refused session goes, so the next dial starts from its own `Hello`.
   assert.ok(calls.includes("_pf_session_reset"));
   close(mod, DENIED);
   assert.equal(engine.current.kind, "pair-refused", "the transport's own close changes nothing");
@@ -556,23 +555,37 @@ test("a profile-locked close asks for the unlock, and the prompt's dial starts f
   assert.deepEqual(engine.current, { kind: "ready", origin: ORIGIN, host });
 });
 
-test("a host that says Pending holds the dial: an unlock's is its desktop starting", () => {
-  const { engine, mod } = engineIn("ready");
-  Object.assign(engine, { host: {} });
-  let pending = 0;
-  Object.assign(mod, { _pf_session_phase: () => 1, _pf_session_pending: () => pending });
-  const tick = () => (engine as unknown as { updateSession(): void }).updateSession();
-  const longSilent = () => Object.assign(engine, { offeredSince: performance.now() - 10_000 });
-  engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "2468" } });
-  pending = 1;
-  longSilent();
-  tick();
-  assert.deepEqual(engine.current, { kind: "starting", origin: ORIGIN, opening: true });
-  // Without the host's word the same silence still reads as a pairing it forgot.
-  pending = 0;
-  longSilent();
-  tick();
-  assert.equal(engine.current.kind, "forgotten");
+test("a host that never answers a dial is unreachable; one that says Pending holds it", (t: TestContext) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const dialled = (pending: number) => {
+    const { engine, mod } = engineIn("ready");
+    Object.assign(engine, { host: {} });
+    const closes: (number | undefined)[] = [];
+    Object.assign(mod, {
+      _pf_session_phase: () => 1,
+      _pf_session_pending: () => pending,
+      _pf_wt_close: (code?: number) => closes.push(code),
+    });
+    engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "2468" } });
+    const tick = () => (engine as unknown as { updateSession(): void }).updateSession();
+    return { engine, closes, tick };
+  };
+
+  const silent = dialled(0);
+  now += 14_999;
+  silent.tick();
+  assert.deepEqual(silent.engine.current, { kind: "starting", origin: ORIGIN });
+  now += 2;
+  silent.tick();
+  assert.deepEqual(silent.engine.current, { kind: "unreachable", origin: ORIGIN }, "not a forgotten pairing");
+  assert.equal(silent.closes.at(-1), 0x51, "closed with QUIT, as a native connect that gives up");
+
+  // An unlock's `Pending` is the profile's desktop starting, however long that takes.
+  const held = dialled(1);
+  now += 60_000;
+  held.tick();
+  assert.deepEqual(held.engine.current, { kind: "starting", origin: ORIGIN, opening: true });
 });
 
 test("an approved request whose profile is locked ends paired, not refused", () => {
@@ -582,7 +595,9 @@ test("an approved request whose profile is locked ends paired, not refused", () 
   assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN });
 });
 
-test("the prompt's dial has its own grace, however long the typing took", () => {
+test("the prompt's dial has its own budget, however long the typing took", (t: TestContext) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
   const { engine, mod } = engineIn("ready");
   Object.assign(engine, { host: {} });
   Object.assign(mod, { _pf_session_phase: () => 1, _pf_session_pending: () => 0 });
@@ -590,9 +605,10 @@ test("the prompt's dial has its own grace, however long the typing took", () => 
   engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "1111" } });
   tick();
   refuse(mod, LOCKED, "That isn't this profile's PIN.");
-  // The refused dial's clock, ten seconds on: the player typed the PIN again.
-  Object.assign(engine, { offeredSince: performance.now() - 10_000 });
+  // Ten seconds of typing, then ten of waiting: past the refused dial's budget, not this one's.
+  now += 10_000;
   engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "2468" } });
+  now += 10_000;
   tick();
-  assert.equal(engine.current.kind, "starting", "not a forgotten pairing");
+  assert.equal(engine.current.kind, "starting");
 });
