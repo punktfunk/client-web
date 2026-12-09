@@ -140,7 +140,8 @@ echo "==> cargo rustc (${profile})"
 cargo rustc --manifest-path "$here/Cargo.toml" --target wasm32-unknown-emscripten \
   ${cargo_profile[@]+"${cargo_profile[@]}"} -- "${link[@]}"
 
-# Pack a Skia that was built from source, so the next build needs no network. skia-bindings renames
+# Pack a Skia that was built from source, so the next build skips that build once the registry
+# answers 404 for its key; a fetch that fails any other way still ends the build. skia-bindings renames
 # `lib*.wasm.a` to `lib*.a` on import, so the archive has to carry both spellings.
 built="$(ls -td "$target"/wasm32-unknown-emscripten/"$profile"/build/skia-bindings-*/out/skia 2>/dev/null | head -1)"
 packed="$cache/built/skia-binaries-$(cat "$built/key.txt" 2>/dev/null || echo "$skia_key").tar.gz"
