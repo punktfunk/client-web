@@ -16,8 +16,9 @@ pub struct Config {
     pub hosts: Vec<Listed>,
     /// Browse mDNS for hosts. Needs the container on the host's network to see anything.
     pub discover: bool,
-    /// Proxy a host the page names by its private IP address. Off for a page reachable from
-    /// outside the network, where it would let anyone probe the LAN through this server.
+    /// Proxy a host the page names by a home-network address, once one fixed proof request shows
+    /// a Punktfunk host there. A stranger's proofs are metered, 6 a minute each and 30 an hour
+    /// together; whether an address answers is still visible to them.
     pub add_hosts: bool,
     /// The built client (`apps/web/dist`).
     pub dist: PathBuf,
