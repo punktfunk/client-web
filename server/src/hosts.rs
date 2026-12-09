@@ -120,16 +120,18 @@ impl Hosts {
             .unwrap_or_default()
     }
 
-    /// Keep what a host announced it wakes on. Only a change is written.
-    fn remember_macs(&self, key: &str, macs: Vec<String>) {
-        if macs.is_empty() {
-            return;
-        }
+    /// Keep what a host announced it wakes on, and forget `from`, where it answered before. Only
+    /// a change is written.
+    fn remember_macs(&self, key: &str, macs: Vec<String>, from: Option<&str>) {
         let mut all = self.macs.lock().unwrap();
-        if all.get(key) == Some(&macs) {
+        let mut changed = from.is_some_and(|f| all.remove(f).is_some());
+        if !macs.is_empty() && all.get(key) != Some(&macs) {
+            all.insert(key.to_owned(), macs);
+            changed = true;
+        }
+        if !changed {
             return;
         }
-        all.insert(key.to_owned(), macs);
         if let Err(e) = write_whole(
             &self.macs_path,
             &serde_json::to_vec_pretty(&*all).unwrap_or_default(),
@@ -214,7 +216,8 @@ impl Hosts {
     /// An mDNS advert. A host already listed, by fingerprint or address, stays as listed, but
     /// what it wakes on is kept for it. Any other joins only at an address this server may dial,
     /// and only while fewer than [`FOUND`] are held. Past that a new name is refused and keeps no
-    /// MACs. The hosts already held stay, and still move.
+    /// MACs. The hosts already held stay, and still move, taking their MACs to the new address
+    /// unless another host still answers at the old one.
     fn found(&self, a: Advert) {
         let mut list = self.list.write().unwrap();
         if let Some(h) = list.iter().find(|h| {
@@ -223,7 +226,7 @@ impl Hosts {
         }) {
             let key = h.pin_key();
             drop(list);
-            return self.remember_macs(&key, a.macs);
+            return self.remember_macs(&key, a.macs, None);
         }
         if !a.addr.parse().is_ok_and(|ip| self.may_dial(ip)) {
             return tracing::debug!(addr = %a.addr, "advert at an address this server does not dial");
@@ -234,9 +237,18 @@ impl Hosts {
         if held.is_none() && list.iter().filter(|h| h.fullname.is_some()).count() >= FOUND {
             return tracing::debug!(addr = %a.addr, "advert past the hosts kept from mDNS");
         }
-        self.remember_macs(&format!("{}:{}", a.addr, a.port), a.macs.clone());
-        if let Some(h) = held.map(|i| &mut list[i]) {
-            (h.addr, h.port, h.pin) = (a.addr, a.port, a.pin);
+        let key = format!("{}:{}", a.addr, a.port);
+        let mut from = None;
+        if let Some(i) = held {
+            let before = list[i].pin_key();
+            let h = &mut list[i];
+            (h.addr, h.port, h.pin) = (a.addr.clone(), a.port, a.pin);
+            if before != key && !list.iter().any(|o| o.pin_key() == before) {
+                from = Some(before);
+            }
+        }
+        self.remember_macs(&key, a.macs, from.as_deref());
+        if held.is_some() {
             return;
         }
         let id = unique_id(&a.name, &list);
@@ -497,6 +509,57 @@ mod tests {
         hosts.learned("desk", [9; 32]); // a second certificate does not replace the first
         let again = Hosts::new(vec![listed("desk", "10.0.0.2")], &dir, true, TEST).unwrap();
         assert_eq!(again.get("desk").unwrap().pin, Some([7; 32]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_moved_host_leaves_no_wake_entry_behind() {
+        let dir = std::env::temp_dir().join(format!("pf-wake-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hosts = Hosts::new(vec![listed("desk", "10.0.0.2")], &dir, true, TEST).unwrap();
+        let advert = |name: &str, addr: &str, macs: &[&str]| Advert {
+            fullname: format!("{name}._punktfunk._udp.local."),
+            name: name.into(),
+            addr: addr.into(),
+            port: crate::config::MGMT_PORT,
+            pin: None,
+            macs: macs.iter().map(|m| (*m).to_owned()).collect(),
+        };
+        let keys = || {
+            let kept = hosts
+                .macs
+                .lock()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            let file = std::fs::read(dir.join("wake.json")).unwrap();
+            let file: BTreeMap<String, Vec<String>> = serde_json::from_slice(&file).unwrap();
+            assert_eq!(
+                file.into_keys().collect::<Vec<_>>(),
+                kept,
+                "memory and file"
+            );
+            kept
+        };
+        hosts.found(advert("desk", "10.0.0.2", &["aa:bb:cc:dd:ee:01"]));
+        hosts.found(advert("couch", "10.0.0.3", &["aa:bb:cc:dd:ee:02"]));
+        hosts.found(advert("couch", "10.0.0.4", &["aa:bb:cc:dd:ee:03"]));
+        assert_eq!(keys(), ["10.0.0.2:47990", "10.0.0.4:47990"]);
+        assert_eq!(hosts.macs("couch"), ["aa:bb:cc:dd:ee:03"]);
+
+        // A move to an advert with no MACs still forgets the old address.
+        hosts.found(advert("couch", "10.0.0.5", &[]));
+        assert_eq!(keys(), ["10.0.0.2:47990"]);
+
+        // Another host answering at the old address keeps its entry.
+        hosts.found(advert("den", "10.0.0.6", &["aa:bb:cc:dd:ee:04"]));
+        hosts.found(advert("couch", "10.0.0.6", &["aa:bb:cc:dd:ee:05"]));
+        hosts.found(advert("couch", "10.0.0.7", &["aa:bb:cc:dd:ee:06"]));
+        assert_eq!(
+            keys(),
+            ["10.0.0.2:47990", "10.0.0.6:47990", "10.0.0.7:47990"]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
