@@ -80,7 +80,7 @@ from home.
 | Setting | Default | |
 |---|---|---|
 | `LISTEN` | `0.0.0.0:8443` | |
-| `TLS` | `self-signed` | `self-signed`, `off` behind a proxy, or `cert.pem,key.pem` |
+| `TLS` | `self-signed` | `self-signed`, `off` behind a proxy, or `cert.pem,key.pem`. The certificate is read again every hour |
 | `TLS_NAMES` | | The names and addresses you open the page at, which the self-signed certificate covers. The page answers only to these, IP addresses and names no public DNS holds (`localhost`, `desk`, `.local`, `.home.arpa`, `.internal`); with your own certificate and none listed, to any name |
 | `PUNKTFUNK_HOSTS` | | Hosts mDNS cannot find: `name=address[:port][#fingerprint]`, comma-separated |
 | `DISCOVER` | on | `0` turns the mDNS browse off |

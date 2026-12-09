@@ -25,6 +25,7 @@ pub struct Config {
     pub data: PathBuf,
 }
 
+#[derive(Clone)]
 pub enum Tls {
     /// A certificate minted here: the browser warns once per device.
     SelfSigned,
