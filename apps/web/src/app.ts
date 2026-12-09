@@ -1103,11 +1103,13 @@ class App {
     return s.kind === "ready" && s.origin === this.currentShelf() ? s.host : null;
   }
 
-  /** Open the sheet and ask the host what this device may do to it. */
+  /** Open the sheet and ask the host what this device may do to it. With no host connected
+   *  there is nothing to ask, so the sheet stays shut. */
   private async openTools(on: boolean): Promise<void> {
+    const host = this.shelfHost();
+    if (on && !host) return;
     this.tools = on ? { actions: [], busy: true } : null;
     this.redrawLibrary();
-    const host = this.shelfHost();
     if (!on || !host) return;
     try {
       // `display.next` moves a live stream to another monitor: nothing to offer from the library.
