@@ -354,3 +354,98 @@ test("a lost focus lets go of keys and pads", () => {
   internals.release();
   assert.deepEqual(sent, ["0:65", "1:65", "pad2:0,0,0,0,0,0,0"]);
 });
+
+const MAC =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+const WINDOWS =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+
+/** Run `f` as a page that reports `ua`; Node's own `userAgent` comes back after. */
+const withUA = (ua: string, f: () => void) => {
+  Object.defineProperty(navigator, "userAgent", { value: ua, configurable: true });
+  try {
+    f();
+  } finally {
+    delete (navigator as { userAgent?: unknown }).userAgent;
+  }
+};
+
+/** A key event that reports the Caps Lock state `on`, as the browser does. */
+const caps = (on: boolean): Partial<KeyboardEvent> => ({ getModifierState: (k: string) => k === "CapsLock" && on });
+
+const TAP = ["0:20", "1:20"];
+
+test("on Apple platforms Caps Lock is one tap per toggle when the browser reports one edge per toggle", () => {
+  withUA(MAC, () => {
+    const { sent, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, TAP, "turned on: one tap, nothing left down");
+    key("CapsLock", false, PICTURE, caps(false));
+    assert.deepEqual(sent, [...TAP, ...TAP], "turned off: one tap");
+  });
+});
+
+test("on Apple platforms Caps Lock is one tap per press when the browser reports a down and an up", () => {
+  withUA(MAC, () => {
+    const { sent, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, TAP, "the tap is whole at the down, nothing is held for the press");
+    key("CapsLock", false, PICTURE, caps(true));
+    key("CapsLock", true, PICTURE, caps(false));
+    key("CapsLock", false, PICTURE, caps(false));
+    assert.deepEqual(sent, [...TAP, ...TAP]);
+  });
+});
+
+test("on Apple platforms a Caps Lock that is on does not stop a chord", () => {
+  withUA(MAC, () => {
+    const { fired, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    key("ControlLeft", true, PICTURE, { ctrlKey: true });
+    key("AltLeft", true, PICTURE, { ctrlKey: true, altKey: true });
+    key("ShiftLeft", true, PICTURE, CHORD);
+    key("KeyO", true, PICTURE, CHORD);
+    assert.deepEqual(fired, ["ring"]);
+  });
+});
+
+test("on Apple platforms a toggle the host missed is not sent, and a later press compares against the host's lock", () => {
+  withUA(MAC, () => {
+    const { sent, pipe, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, TAP, "the host's lock is on");
+    // Off in the menu: nothing is sent, so the host stays on. A blur changes nothing either.
+    key("CapsLock", true, IN_MENU, caps(false));
+    key("CapsLock", false, IN_MENU, caps(false));
+    (pipe as unknown as { release(): void }).release();
+    assert.deepEqual(sent, TAP);
+    // On again: the host already holds on.
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, TAP, "the state the host holds is not sent again");
+    key("CapsLock", true, PICTURE, caps(false));
+    assert.deepEqual(sent, [...TAP, ...TAP]);
+  });
+});
+
+test("a Caps Lock event on a browser without getModifierState keeps its edges on Apple platforms", () => {
+  withUA(MAC, () => {
+    const { sent, key } = keyPipe();
+    key("CapsLock", true, PICTURE);
+    assert.deepEqual(sent, ["0:20"]);
+    key("CapsLock", false, PICTURE);
+    assert.deepEqual(sent, ["0:20", "1:20"]);
+  });
+});
+
+test("off Apple platforms Caps Lock keeps its edges whatever the lock reports", () => {
+  withUA(WINDOWS, () => {
+    const { sent, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, ["0:20"]);
+    key("CapsLock", false, PICTURE, caps(true));
+    assert.deepEqual(sent, ["0:20", "1:20"]);
+    key("CapsLock", true, PICTURE, caps(false));
+    key("CapsLock", false, PICTURE, caps(false));
+    assert.deepEqual(sent, ["0:20", "1:20", "0:20", "1:20"]);
+  });
+});

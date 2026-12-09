@@ -9,6 +9,7 @@
 // picker again is not still swallowing its own keystrokes.
 
 import type { PunktfunkModule } from "./emscripten.ts";
+import { apple } from "./platform.ts";
 import { type Action, type Device, Engine, keyName, MODIFIER_VKS, type Out, type Shortcuts } from "./shortcuts.ts";
 
 /** `InputKind`, by number. Kept beside the wire it mirrors. */
@@ -165,6 +166,9 @@ export class InputPipe {
    *  release lets go of them. */
   private underMeta = new Set<number>();
   private held = 0;
+  /** The Caps Lock state the host was last sent, undefined before the first. Only a Caps Lock
+   *  event on the stream path writes it, and a blur leaves it: the host's lock stays as it is. */
+  private hostCaps: boolean | undefined;
   /** The keyboard's shortcuts. Its ids are VKs with the modifiers folded (`FOLD`). */
   private readonly kb: Engine;
   /** The side of a folded modifier the host holds, by the engine's id. */
@@ -358,6 +362,17 @@ export class InputPipe {
     e.preventDefault();
     // Held keys repeat on the host; the browser's own repeat would double them.
     if (down && e.repeat) return;
+    // Apple: the lock's state goes out, not the key's edges. The host toggles on a press, so a
+    // state other than the one it was last sent is one tap, never held, and a chord still matches.
+    if (e.code === "CapsLock" && apple() && e.getModifierState) {
+      const on = e.getModifierState("CapsLock");
+      if (on !== this.hostCaps) {
+        this.hostCaps = on;
+        this.feed(vk, true, e.metaKey);
+        this.feed(vk, false, e.metaKey);
+      }
+      return;
+    }
     this.feed(vk, down, e.metaKey);
   }
 
