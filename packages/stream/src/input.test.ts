@@ -213,6 +213,39 @@ test("a browser without pointer lock takes the click as absolute input", () => {
   }
 });
 
+test("side buttons on the picture do not leave the page while attached", () => {
+  const g = globalThis as Record<string, unknown>;
+  const saved = g.document;
+  const canvas = Object.assign(new EventTarget(), { style: {}, focus() {} });
+  g.window = new EventTarget();
+  g.document = Object.assign(new EventTarget(), { pointerLockElement: null });
+  Object.defineProperty(navigator, "getGamepads", { value: () => [], configurable: true });
+  const pipe = new InputPipe({} as never, canvas as unknown as HTMLCanvasElement, {
+    streamWidth: 1920,
+    streamHeight: 1080,
+    pointer: "absolute",
+    deadzone: 0.05,
+  });
+  const prevented = (type: string, button: number) => {
+    const e = Object.assign(new Event(type, { cancelable: true }), { button });
+    canvas.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  try {
+    pipe.attach();
+    for (const type of ["mouseup", "auxclick"]) {
+      assert.deepEqual([0, 1, 2, 3, 4].map((b) => prevented(type, b)), [false, false, false, true, true], type);
+    }
+    pipe.detach();
+    assert.equal(prevented("mouseup", 3), false);
+    assert.equal(prevented("auxclick", 4), false);
+  } finally {
+    delete g.window;
+    g.document = saved;
+    delete (navigator as { getGamepads?: unknown }).getGamepads;
+  }
+});
+
 test("a wheel turned down scrolls down: the wire is up-positive, the browser down-positive", () => {
   const sent: Array<[number, number, number]> = [];
   const mod = { _pf_input: (kind: number, code: number, x: number) => sent.push([kind, code, x]) };

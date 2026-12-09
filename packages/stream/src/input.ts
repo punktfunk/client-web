@@ -255,6 +255,12 @@ export class InputPipe {
     this.on(c, "pointercancel", (e: PointerEvent) => this.pointer(e, "up"));
     this.on(c, "wheel", (e: WheelEvent) => this.scroll(e), { passive: false });
     this.on(c, "contextmenu", (e: Event) => e.preventDefault());
+    // Back and forward navigate the page by default; the host gets both buttons from the pointer events.
+    const side = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) e.preventDefault();
+    };
+    this.on(c, "mouseup", side);
+    this.on(c, "auxclick", side);
     // A release that lands in another window or tab never comes back here.
     this.on(window, "blur", () => this.release());
     this.on(document, "visibilitychange", () => {
