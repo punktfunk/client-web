@@ -7,7 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use wtransport::endpoint::ConnectOptions;
 use wtransport::{ClientConfig, Connection, Endpoint};
 
-/// The plane the page fetched and verified: the bridge dials exactly this and fetches nothing.
+/// The plane to dial: the one the page fetched and verified, which the bridge dials as it is, or
+/// the one a first proof reads back (`proof::bound`).
 pub struct Target {
     /// As it goes in a URL: an IPv6 address in brackets, or a name.
     pub addr: String,
@@ -19,10 +20,11 @@ pub struct Target {
     pub client: String,
 }
 
-/// `https://<addr>:<port>/pf2`, pinned to `hash`. One endpoint per dial: wtransport binds the
-/// certificate check to the endpoint, and each session pins its own hash. The check is the native
-/// clients' pin, which takes the plane's P-384 certificate; wtransport's own takes P-256 alone.
-pub async fn dial(t: &Target) -> Result<Connection> {
+/// `https://<addr>:<port><path>`, pinned to `hash`: `/pf2` for a session, `/mgmt` for the API. One
+/// endpoint per dial: wtransport binds the certificate check to the endpoint, and each session
+/// pins its own hash. The check is the native clients' pin, which takes the plane's P-384
+/// certificate; wtransport's own takes P-256 alone.
+pub async fn dial(t: &Target, path: &str) -> Result<Connection> {
     let to = tokio::net::lookup_host(format!("{}:{}", t.addr, t.port))
         .await?
         .next()
@@ -39,7 +41,7 @@ pub async fn dial(t: &Target) -> Result<Connection> {
             .with_custom_tls(tls)
             .build(),
     )?;
-    let mut opts = ConnectOptions::builder(format!("https://{to}/pf2"))
+    let mut opts = ConnectOptions::builder(format!("https://{to}{path}"))
         .add_header(CLIENT_ADDR_HEADER, &t.client);
     if let Some(origin) = &t.origin {
         opts = opts.add_header("origin", origin);

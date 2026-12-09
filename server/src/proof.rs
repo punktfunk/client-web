@@ -12,6 +12,7 @@ use axum::body::Bytes;
 use axum::http::{header, Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
+use punktfunk_core::provenance::CLIENT_ADDR_UNKNOWN;
 use punktfunk_core::tls::{cert_fingerprint, verify_plane_attestation, verify_plane_rollover};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -166,7 +167,8 @@ pub fn over_meter(
 
 /// The proof for `addr:port`: remembered, or fetched now under `pin`. A remembered host proven
 /// under another identity than `pin` is fetched again. `fresh` passes over a remembered host, for
-/// the page's own plane request: a host that restarted has a new plane.
+/// the page's own plane request: a host that restarted has a new plane. An address with no pin
+/// kept yet is [`bound`] before its identity is kept.
 pub async fn prove(
     hosts: &Hosts,
     addr: &str,
@@ -178,7 +180,10 @@ pub async fn prove(
     if let Some(known) = hosts.proofs.recall(&key, fresh, pin) {
         return known;
     }
-    let outcome = fetch(addr, port, pin).await;
+    let mut outcome = fetch(addr, port, pin).await;
+    if hosts.pin_at(&key).is_none() {
+        outcome = bound(addr, outcome).await;
+    }
     match &outcome {
         Outcome::Host {
             fp,
@@ -268,6 +273,78 @@ async fn fetch(addr: &str, port: u16, pin: Option<[u8; 32]>) -> Outcome {
         StatusCode::NOT_FOUND if a.json && host_error(&a.body) => Outcome::NoPlane(a.body),
         _ => Outcome::Refused(NOT_A_HOST),
     }
+}
+
+/// A first proof asks the plane it found, too. The TLS leaf proves only that the identity names
+/// the plane; the holder of the plane's certificate must serve that identity as well, or the
+/// answer came from someone on the path. A plane that doesn't answer leaves the address unproven.
+async fn bound(addr: &str, outcome: Outcome) -> Outcome {
+    let (fp, plane_port, plane_hash) = match &outcome {
+        Outcome::Host {
+            fp,
+            plane_port,
+            plane_hash,
+            ..
+        } => (*fp, *plane_port, *plane_hash),
+        _ => return outcome,
+    };
+    match over_plane(addr, plane_port, plane_hash).await {
+        None => Outcome::Unreachable,
+        Some(copy) if serves(&copy, fp, plane_hash) => outcome,
+        Some(_) => {
+            tracing::warn!(host = %addr, "the plane serves another identity than the proof's");
+            Outcome::Refused(NOT_A_HOST)
+        }
+    }
+}
+
+/// Whether the plane's own answer names `plane_hash`, signed by the identity `fp`.
+fn serves(copy: &Bytes, fp: [u8; 32], plane_hash: [u8; 32]) -> bool {
+    matches!(attested(copy.clone(), Some(fp)), Outcome::Host { plane_hash: h, .. } if h == plane_hash)
+}
+
+/// `GET /api/v1/webtransport` over `/mgmt` on the plane at `addr:port`, pinned to `hash`, as a
+/// page sends it through its tunnel (`packages/stream/src/tunnel.ts`): four bytes of big-endian
+/// length, a JSON head, a body to FIN, both ways. The body of a `200` that came whole in time;
+/// the connection closes when it goes out of scope.
+async fn over_plane(addr: &str, port: u16, hash: [u8; 32]) -> Option<Bytes> {
+    let target = crate::bridge::plane::Target {
+        addr: addr.to_owned(),
+        port,
+        hash,
+        origin: None,
+        client: CLIENT_ADDR_UNKNOWN.to_owned(),
+    };
+    let read = async {
+        let conn = crate::bridge::plane::dial(&target, "/mgmt").await.ok()?;
+        let (mut tx, mut rx) = conn.open_bi().await.ok()?.await.ok()?;
+        let head = br#"{"m":"GET","p":"/api/v1/webtransport","h":[]}"#;
+        let len = (head.len() as u32).to_be_bytes();
+        tx.write_all(&[&len[..], &head[..]].concat()).await.ok()?;
+        tx.finish().await.ok()?;
+        let mut reply = Vec::new();
+        let mut buf = [0; 16 * 1024];
+        while let Some(n) = rx.read(&mut buf).await.ok()? {
+            if reply.len() + n > MAX_BODY {
+                return None;
+            }
+            reply.extend_from_slice(&buf[..n]);
+        }
+        tunnel_ok(&reply)
+    };
+    tokio::time::timeout(TIMEOUT, read).await.ok().flatten()
+}
+
+/// The body of a tunnel reply whose head says `200`.
+fn tunnel_ok(reply: &[u8]) -> Option<Bytes> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        s: u16,
+    }
+    let (len, rest) = reply.split_first_chunk::<4>()?;
+    let (head, body) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+    let head: Head = serde_json::from_slice(head).ok()?;
+    (head.s == 200).then(|| Bytes::copy_from_slice(body))
 }
 
 /// The plane a listed host publishes, as it says: the operator's list vouches for the host, so

@@ -7,7 +7,7 @@
 //! client already recovers from that.
 
 mod frame;
-mod plane;
+pub(crate) mod plane;
 
 use crate::hosts::Hosts;
 use crate::lanes::{Slot, PAIRING_LIFE};
@@ -246,7 +246,7 @@ async fn session(mut socket: WebSocket, target: plane::Target, host: String, adm
         }
     };
     let started = Instant::now();
-    let conn = match timeout(DIAL_TIMEOUT, plane::dial(&target)).await {
+    let conn = match timeout(DIAL_TIMEOUT, plane::dial(&target, "/pf2")).await {
         Ok(Ok(conn)) => conn,
         dialed => {
             let (reason, cause) = match dialed {
@@ -488,35 +488,13 @@ fn close(code: u16, reason: &'static str) -> Message {
 mod tests {
     use super::*;
     use crate::config::Listed;
+    use crate::testing::plane;
     use std::net::SocketAddr;
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, Message as Ws};
-    use wtransport::endpoint::endpoint_side::Server;
-    use wtransport::{Endpoint, Identity, ServerConfig};
 
     type Page = tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
-
-    /// A plane on loopback, on an ECDSA P-384 certificate as a host's: its endpoint, port and
-    /// certificate hash.
-    fn plane() -> (Endpoint<Server>, u16, [u8; 32]) {
-        use wtransport::tls::{Certificate, CertificateChain, PrivateKey};
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
-        let params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
-        let leaf = Certificate::from_der(params.self_signed(&key).unwrap().der().to_vec()).unwrap();
-        let hash = *leaf.hash().as_ref();
-        let key = PrivateKey::from_der_pkcs8(key.serialize_der());
-        let identity = Identity::new(CertificateChain::single(leaf), key);
-        let server = Endpoint::server(
-            ServerConfig::builder()
-                .with_bind_address("127.0.0.1:0".parse().unwrap())
-                .with_identity(identity)
-                .build(),
-        )
-        .unwrap();
-        let port = server.local_addr().unwrap().port();
-        (server, port, hash)
-    }
 
     /// This server on loopback, and a pass for its one host.
     struct Served {
@@ -764,15 +742,14 @@ mod tests {
             }
             conn.closed().await;
         });
-        let conn = plane::dial(&plane::Target {
+        let target = plane::Target {
             addr: "127.0.0.1".into(),
             port,
             hash,
             origin: None,
             client: "127.0.0.1".into(),
-        })
-        .await
-        .unwrap();
+        };
+        let conn = plane::dial(&target, "/pf2").await.unwrap();
         let counts = Arc::new(Counts::default());
         let (out, _unread) = mpsc::channel(QUEUE);
         tokio::spawn(host_datagrams(conn.clone(), out, counts.clone()));

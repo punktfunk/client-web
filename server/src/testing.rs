@@ -1,7 +1,10 @@
-//! A fake host for the tests: TLS on a loopback port, answering as a Punktfunk host would, or not.
+//! A fake host for the tests: TLS on a loopback port, answering as a Punktfunk host would, or not,
+//! and the browser plane it publishes.
 
 use axum::extract::State;
 use std::sync::{Arc, Mutex};
+use wtransport::endpoint::endpoint_side::Server;
+use wtransport::{Endpoint, Identity, ServerConfig};
 
 /// What a fake host's `/api/v1/webtransport` answers.
 #[derive(PartialEq)]
@@ -16,6 +19,9 @@ pub enum Plane {
     Unattested,
     /// Not a host at all: `200` to anything.
     Decoy,
+    /// A plane signed by the identity that serves its TLS, while the plane itself serves another
+    /// identity's answer: a party on the path to a host.
+    Hijacked,
 }
 
 /// A TLS server on a loopback port: its port, its certificate's pin, and what it was asked.
@@ -40,8 +46,70 @@ fn identity() -> (rcgen::Certificate, rcgen::KeyPair) {
     (cert, key)
 }
 
-/// The plane a fake host publishes unless a test names one.
-const PLANE: (u16, [u8; 32]) = (9778, [0xab; 32]);
+/// A plane on loopback, on an ECDSA P-384 certificate as a host's: its endpoint, port and
+/// certificate hash.
+pub fn plane() -> (Endpoint<Server>, u16, [u8; 32]) {
+    use wtransport::tls::{Certificate, CertificateChain, PrivateKey};
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    let params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+    let leaf = Certificate::from_der(params.self_signed(&key).unwrap().der().to_vec()).unwrap();
+    let hash = *leaf.hash().as_ref();
+    let key = PrivateKey::from_der_pkcs8(key.serialize_der());
+    let identity = Identity::new(CertificateChain::single(leaf), key);
+    let server = Endpoint::server(
+        ServerConfig::builder()
+            .with_bind_address("127.0.0.1:0".parse().unwrap())
+            .with_identity(identity)
+            .build(),
+    )
+    .unwrap();
+    let port = server.local_addr().unwrap().port();
+    (server, port, hash)
+}
+
+/// The plane's `/mgmt`, in the tunnel's framing: `GET /api/v1/webtransport` answered with `copy`,
+/// anything else with a `404`.
+async fn serve_mgmt(server: Endpoint<Server>, copy: Option<serde_json::Value>) {
+    loop {
+        let Ok(req) = server.accept().await.await else {
+            continue;
+        };
+        let mgmt = req.path() == "/mgmt";
+        let Ok(conn) = req.accept().await else {
+            continue;
+        };
+        let copy = copy.clone().filter(|_| mgmt);
+        tokio::spawn(async move {
+            while let Ok((mut tx, mut rx)) = conn.accept_bi().await {
+                let mut asked = Vec::new();
+                let mut buf = [0; 4096];
+                while let Ok(Some(n)) = rx.read(&mut buf).await {
+                    asked.extend_from_slice(&buf[..n]);
+                }
+                let len = asked
+                    .get(..4)
+                    .map_or(0, |l| u32::from_be_bytes(l.try_into().unwrap()));
+                let head = asked.get(4..4 + len as usize).unwrap_or_default();
+                let head: serde_json::Value = serde_json::from_slice(head).unwrap_or_default();
+                let wanted = head["m"] == "GET" && head["p"] == "/api/v1/webtransport";
+                let (status, body) = match &copy {
+                    Some(copy) if wanted => (200, copy.to_string()),
+                    _ => (404, r#"{"error":"not found"}"#.to_owned()),
+                };
+                let reply =
+                    serde_json::json!({ "s": status, "h": [["content-type", "application/json"]] });
+                let reply = reply.to_string();
+                let out = [
+                    &(reply.len() as u32).to_be_bytes()[..],
+                    reply.as_bytes(),
+                    body.as_bytes(),
+                ];
+                let _ = tx.write_all(&out.concat()).await;
+                let _ = tx.finish().await;
+            }
+        });
+    }
+}
 
 /// The host's `/api/v1/webtransport` answer for `plane`, signed by `key`, whose certificate is
 /// `cert`.
@@ -65,16 +133,27 @@ fn published(
     })
 }
 
+/// A fake host on a loopback port, and the plane it publishes, up: that plane's `/mgmt` serves
+/// the plane's own copy of the answer.
 pub async fn upstream(plane: Plane) -> Up {
-    upstream_publishing(plane, PLANE).await
+    let (server, port, hash) = self::plane();
+    let (up, copy) = host(plane, (port, hash)).await;
+    tokio::spawn(serve_mgmt(server, copy));
+    up
 }
 
-/// A fake host on a loopback port. `/api/v1/host` takes the token `Bearer good` and no other.
+/// A fake host on a loopback port publishing `publish`, which it does not serve.
 pub async fn upstream_publishing(plane: Plane, publish: (u16, [u8; 32])) -> Up {
+    host(plane, publish).await.0
+}
+
+/// A fake host on a loopback port, and the answer its plane serves as its own. `/api/v1/host`
+/// takes the token `Bearer good` and no other.
+async fn host(plane: Plane, publish: (u16, [u8; 32])) -> (Up, Option<serde_json::Value>) {
     let (cert, key) = identity();
     let fp = punktfunk_core::tls::cert_fingerprint(cert.der());
     let answer = match plane {
-        Plane::Attested => Some(published(&cert, &key, publish)),
+        Plane::Attested | Plane::Hijacked => Some(published(&cert, &key, publish)),
         Plane::Borrowed => {
             let (other, other_key) = identity();
             Some(published(&other, &other_key, publish))
@@ -87,6 +166,13 @@ pub async fn upstream_publishing(plane: Plane, publish: (u16, [u8; 32])) -> Up {
             Some(plane)
         }
         Plane::Off | Plane::Decoy => None,
+    };
+    let copy = match plane {
+        Plane::Hijacked => {
+            let (other, other_key) = identity();
+            Some(published(&other, &other_key, publish))
+        }
+        _ => answer.clone(),
     };
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
     let mut app = axum::Router::new()
@@ -165,5 +251,5 @@ pub async fn upstream_publishing(plane: Plane, publish: (u16, [u8; 32])) -> Up {
     let port = listener.local_addr().unwrap().port();
     let server = axum_server::from_tcp_rustls(listener, tls).unwrap();
     tokio::spawn(server.serve(app.into_make_service()));
-    Up { port, fp, asked }
+    (Up { port, fp, asked }, copy)
 }
