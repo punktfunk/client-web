@@ -130,6 +130,7 @@ fn self_signed(data: &Path, extra: &[String]) -> Result<(Vec<u8>, Vec<u8>)> {
             &names.join(","),
             OffsetDateTime::now_utc().unix_timestamp(),
         ) {
+            owner_only(&dir.join("key.pem"));
             return Ok((cert, key));
         }
     }
@@ -143,11 +144,40 @@ fn self_signed(data: &Path, extra: &[String]) -> Result<(Vec<u8>, Vec<u8>)> {
     let cert = params.self_signed(&key).context("sign the certificate")?;
     let (cert, key) = (cert.pem().into_bytes(), key.serialize_pem().into_bytes());
     std::fs::write(dir.join("cert.pem"), &cert)?;
-    std::fs::write(dir.join("key.pem"), &key)?;
+    write_private(&dir.join("key.pem"), &key)?;
     std::fs::write(dir.join("issued"), stamp)?;
     tracing::info!(names = %names.join(", "), "issued a self-signed certificate");
     Ok((cert, key))
 }
+
+/// Write the private key, readable by its owner only. A key file left by an earlier version is
+/// tightened before the new bytes go in.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut file = opts
+        .open(path)
+        .with_context(|| format!("write {}", path.display()))?;
+    owner_only(path);
+    file.write_all(bytes)
+        .with_context(|| format!("write {}", path.display()))
+}
+
+/// Mode 0600 on an existing key. A key another user owns refuses the change and is served as it is.
+#[cfg(unix)]
+fn owner_only(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        let cause = e.to_string();
+        tracing::warn!(path = %path.display(), cause, "key file is not private to its owner");
+    }
+}
+
+#[cfg(not(unix))]
+fn owner_only(_: &Path) {}
 
 /// Whether a certificate issued as `issued` (`names`, newline, expiry) still serves `names` at
 /// `now` (Unix seconds): the same names, and more than a month left.
@@ -181,6 +211,26 @@ mod tests {
             .self_signed(&key)
             .unwrap();
         (cert.pem(), key.serialize_pem())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_key_is_for_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pf-tls-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = dir.join("tls/key.pem");
+        let mode = || std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+        let loosen = || std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644));
+        self_signed(&dir, &[]).unwrap();
+        assert_eq!(mode(), 0o600, "minted");
+        loosen().unwrap();
+        self_signed(&dir, &[]).unwrap();
+        assert_eq!(mode(), 0o600, "reused");
+        loosen().unwrap();
+        self_signed(&dir, &["desk".into()]).unwrap();
+        assert_eq!(mode(), 0o600, "minted over an existing file");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
