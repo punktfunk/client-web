@@ -607,8 +607,10 @@ export class Engine {
    * verified: a request proves only this device, never the host. Approval streams `opts` on
    * this connection; a denial or a request nobody answers ends in `pair-refused` with the host's
    * reason. An approval whose stream the host can't place ends in `paired`: the device is in, and
-   * the next connect picks the profile and readies its seat first. The request offers every codec
-   * this browser decodes, as `startStream` does, since its `Hello` is the stream's.
+   * the next connect picks the profile and readies its seat first. One the host then turns away
+   * (busy, a setup that failed) ends in `error` with its sentence, the host pinned. The request
+   * offers every codec this browser decodes, as `startStream` does, since its `Hello` is the
+   * stream's.
    */
   requestAccess(opts: StreamOptions): void {
     const origin = this.origin;
@@ -1327,10 +1329,11 @@ export class Engine {
   /**
    * The host is closing, or has. Reaches here twice for one close — `Refused` on the control
    * plane first, then the transport's own close — and the first one settles the state: the
-   * second finds it already in a terminal kind and leaves it. The host closes after every pairing
-   * ceremony (nothing to say), refuses with a reason (say it), or drops a live session (say
-   * that). A dial that never opened names the port to check, or the page's server for the
-   * bridge. A close in `idle` is this engine's own `disconnect`.
+   * second finds it already in a terminal kind and leaves it. A pairing ends in its ceremony's
+   * verdict, else refused. A request for access ends refused unless the host said `Pending`
+   * first. A stream ends in the host's sentence, else as lost or closed. A dial that never opened
+   * names the port to check, or the page's server for the bridge. A close in `idle` is this
+   * engine's own `disconnect`.
    */
   private onClosed(code: number, reason: string): void {
     const origin = this.origin;
@@ -1352,30 +1355,32 @@ export class Engine {
       });
     }
     switch (this.state.kind) {
-      case "awaiting-approval":
+      case "awaiting-approval": {
         this.knockSince = 0;
-        if (PLACEMENT_REFUSED.has(code)) {
-          // Paired now, so the transport's own close that follows finds nothing to report.
-          void this.pinApproved(origin);
-          this.stopSession();
-          return this.set({ kind: "paired", origin });
-        }
-        // Denied, unanswered, or replaced by a newer request: the host's sentence says which.
+        // A knock sends `Pending` before any verdict, so only a close after one comes from a host
+        // that admitted this device. Read before `stopSession` resets the count.
+        const admitted = code > 0 && !PAIR_REFUSED[code] && (this.mod._pf_session_pending?.() ?? 0) > 0;
         this.stopSession();
-        return this.set({ kind: "pair-refused", origin, ...(said ? { reason: said } : {}) });
+        // Denied, unanswered, replaced by a newer request, or lost: the host's sentence says which.
+        if (!admitted) return this.set({ kind: "pair-refused", origin, reason: said || ended(code) });
+        void this.pinApproved(origin);
+        // Paired now, so the transport's own close that follows finds nothing to report.
+        if (PLACEMENT_REFUSED.has(code)) return this.set({ kind: "paired", origin });
+        // Admitted, then turned away (busy, a setup that failed): the stream's own refusal.
+        break;
+      }
       // No connection is open here: a close is the one `cancelRequest` or `leave` just made.
       case "needs-pairing":
       case "ready":
         return;
       case "pairing":
-        // The ceremony's own verdict (`PairResult`) is authoritative; a close with a sentence
-        // and no verdict is the host refusing before the ceremony began.
-        if (!this.settled && said) {
-          this.settled = true;
-          this.pairing = false;
-          this.set({ kind: "pair-refused", origin, reason: said });
-        }
-        return;
+        // The ceremony's verdict wins, even one the frame loop has not read yet. Any other close
+        // ends the pairing: a gate's refusal in its sentence, the rest as a pairing not finished.
+        this.pumpCredential();
+        if (this.settled) return;
+        this.settled = true;
+        this.pairing = false;
+        return this.set({ kind: "pair-refused", origin, reason: PAIR_REFUSED[code] ? said : words.pair_failed() });
       case "paired":
       case "pair-refused":
       case "forgotten":

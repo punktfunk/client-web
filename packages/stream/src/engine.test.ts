@@ -121,6 +121,51 @@ test("a PIN the host refuses by its code alone ends the pairing in that code's s
   assert.equal(engine.current.kind, "pair-refused", "the transport's own close changes nothing");
 });
 
+test("a pairing closed without a verdict ends, and does not stay on Pairing…", () => {
+  const { engine, mod } = engineIn("needs-pairing");
+  engine.pair("1234");
+  // The host words a failed ceremony as a stream that couldn't start, which a pairing is not.
+  refuse(mod, 0x68, "", "reject_setup_failed");
+  assert.deepEqual(engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
+
+  const lost = engineIn("needs-pairing");
+  lost.engine.pair("1234");
+  close(lost.mod, -1);
+  assert.deepEqual(lost.engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
+});
+
+test("a verdict waiting in wasm wins over the close", async () => {
+  const { engine, mod } = engineIn("needs-pairing");
+  engine.pair("1234");
+  (mod.__pfOnCtlReady as () => void)();
+  // The tab is hidden, so no frame has read the host's `PairResult` before the host closes.
+  mod._pf_cred_phase = () => 4;
+  close(mod, 0);
+  await flush();
+  assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN });
+});
+
+test("a knock the host admits, then turns away as busy, pins the host", () => {
+  let pins = 0;
+  const knock = (pending: number) => {
+    const { engine, mod } = engineIn("needs-pairing");
+    Object.assign(engine, { pinApproved: async () => void pins++ });
+    mod._pf_session_pending = () => pending;
+    engine.requestAccess({ width: 1280, height: 720 });
+    return { engine, mod };
+  };
+  const admitted = knock(1);
+  refuse(admitted.mod, 0x42, "", "reject_busy");
+  assert.deepEqual(admitted.engine.current, { kind: "error", origin: ORIGIN, message: english("reject_busy") });
+  assert.equal(pins, 1);
+
+  // No `Pending` yet: the host admitted nothing, as when the request's signature fails.
+  const early = knock(0);
+  refuse(early.mod, 0x68, "", "reject_setup_failed");
+  assert.equal(early.engine.current.kind, "pair-refused");
+  assert.equal(pins, 1, "nothing pinned");
+});
+
 test("a cancelled request goes back to pairing, and its close is not an error", () => {
   const { engine, mod, calls } = engineIn("needs-pairing");
   engine.requestAccess({ width: 1280, height: 720 });
