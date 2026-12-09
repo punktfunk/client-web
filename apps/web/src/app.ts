@@ -124,6 +124,8 @@ class App {
    *  is not connected, so the tab never opens blank on a shelf it has shown before. */
   private entries: LibraryEntry[] = [];
   private readonly art = new Map<string, string>();
+  /** The covers being read for this shelf, so a redraw does not read one twice. */
+  private readonly artReading = new Set<string>();
   /** Data URLs of the profile pictures read so far, by their path on the host. */
   private readonly pictures = new Map<string, string>();
   private libraryFor: string | null = null;
@@ -936,19 +938,26 @@ class App {
     for (const entry of this.entries) this.readArt(host, w.origin, entry);
   }
 
-  /** Read `entry`'s cover for the shelf of `origin`, unless it is there already. */
+  /** Read `entry`'s cover for the shelf of `origin`, unless it is there or on its way. A cover
+   *  that arrives for another shelf, or twice, is released. */
   private readArt(host: Host, origin: string, entry: LibraryEntry): void {
     const art = entry.art?.portrait ?? entry.art?.header;
-    if (!art || this.art.has(entry.id)) return;
+    if (!art || this.art.has(entry.id) || this.artReading.has(entry.id)) return;
+    this.artReading.add(entry.id);
     void host
       .art(art)
       .then((url) => {
-        if (!url || this.libraryFor !== origin) return;
+        if (!url) return;
+        if (this.libraryFor !== origin || this.art.has(entry.id)) {
+          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+          return;
+        }
         this.art.set(entry.id, url);
         this.redrawLibrary();
       })
       // A cover that cannot load leaves its tile's placeholder.
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => this.artReading.delete(entry.id));
   }
 
   /** The pick the shelf of `origin` is read as: the one this browser keeps. The console applies
@@ -1230,6 +1239,7 @@ class App {
       if (url.startsWith("blob:")) URL.revokeObjectURL(url);
     }
     this.art.clear();
+    this.artReading.clear();
   }
 
   // --- settings and the window ------------------------------------------------------------
