@@ -82,26 +82,33 @@ struct Entry {
     used: Instant,
 }
 
+impl Entry {
+    /// Whether this answers a proof of the address under `pin` now. A proven host is passed over
+    /// when the caller asks `fresh`, and when `pin` names another identity than the one proven:
+    /// the host at that address has changed.
+    fn answers(&self, fresh: bool, pin: Option<[u8; 32]>) -> bool {
+        let moved = match &self.outcome {
+            Outcome::Host { fp, .. } => fresh || pin.is_some_and(|p| p != *fp),
+            _ => false,
+        };
+        self.until > Instant::now() && !moved
+    }
+}
+
 /// What each address turned out to be, while it holds.
 #[derive(Default)]
 pub struct Proofs(Mutex<HashMap<String, Entry>>);
 
 impl Proofs {
-    /// Whether proving `key` now would send the address its request.
-    pub fn would_ask(&self, key: &str, fresh: bool) -> bool {
+    /// Whether proving `key` under `pin` now would send the address its request.
+    pub fn would_ask(&self, key: &str, fresh: bool, pin: Option<[u8; 32]>) -> bool {
         let all = self.0.lock().unwrap();
-        all.get(key).is_none_or(|e| {
-            e.until <= Instant::now() || (fresh && matches!(e.outcome, Outcome::Host { .. }))
-        })
+        !all.get(key).is_some_and(|e| e.answers(fresh, pin))
     }
 
-    fn recall(&self, key: &str, fresh: bool) -> Option<Outcome> {
+    fn recall(&self, key: &str, fresh: bool, pin: Option<[u8; 32]>) -> Option<Outcome> {
         let mut all = self.0.lock().unwrap();
-        let entry = all.get_mut(key)?;
-        let stale = entry.until <= Instant::now();
-        if stale || (fresh && matches!(entry.outcome, Outcome::Host { .. })) {
-            return None;
-        }
+        let entry = all.get_mut(key).filter(|e| e.answers(fresh, pin))?;
         entry.used = Instant::now();
         Some(entry.outcome.clone())
     }
@@ -135,11 +142,17 @@ impl Proofs {
     }
 }
 
-/// A stranger pays the proof meter for each request proving an address they typed would send.
-/// The `429` when they are over it.
-pub fn over_meter(hosts: &Hosts, ext: &Extensions, key: &str, fresh: bool) -> Option<Response> {
+/// A stranger pays the proof meter for each request proving an address they typed would send,
+/// under the `pin` that proof would use. The `429` when they are over it.
+pub fn over_meter(
+    hosts: &Hosts,
+    ext: &Extensions,
+    key: &str,
+    fresh: bool,
+    pin: Option<[u8; 32]>,
+) -> Option<Response> {
     let stranger = ext.get::<Pass>().is_none_or(Pass::stranger);
-    if !stranger || !hosts.proofs.would_ask(key, fresh) {
+    if !stranger || !hosts.proofs.would_ask(key, fresh, pin) {
         return None;
     }
     let who = ext.get::<Visitor>().and_then(|v| v.addr);
@@ -151,8 +164,9 @@ pub fn over_meter(hosts: &Hosts, ext: &Extensions, key: &str, fresh: bool) -> Op
         .map(crate::origin::too_many)
 }
 
-/// The proof for `addr:port`: remembered, or fetched now under `pin`. `fresh` passes over a
-/// remembered host, for the page's own plane request: a host that restarted has a new plane.
+/// The proof for `addr:port`: remembered, or fetched now under `pin`. A remembered host proven
+/// under another identity than `pin` is fetched again. `fresh` passes over a remembered host, for
+/// the page's own plane request: a host that restarted has a new plane.
 pub async fn prove(
     hosts: &Hosts,
     addr: &str,
@@ -161,7 +175,7 @@ pub async fn prove(
     fresh: bool,
 ) -> Outcome {
     let key = format!("{addr}:{port}");
-    if let Some(known) = hosts.proofs.recall(&key, fresh) {
+    if let Some(known) = hosts.proofs.recall(&key, fresh, pin) {
         return known;
     }
     let outcome = fetch(addr, port, pin).await;
@@ -381,7 +395,34 @@ mod tests {
         proofs.remember("10.0.0.2:47990", &host);
         let until = proofs.0.lock().unwrap()["10.0.0.2:47990"].until;
         assert!(until <= Instant::now() + PLANE_LIFE);
-        assert!(proofs.recall("10.0.0.2:47990", false).is_some());
+        assert!(proofs.recall("10.0.0.2:47990", false, None).is_some());
+    }
+
+    #[test]
+    fn a_remembered_host_is_stale_under_another_pin() {
+        let proofs = Proofs::default();
+        let host = Outcome::Host {
+            fp: [1; 32],
+            plane_port: 9778,
+            plane_hash: [2; 32],
+            expires: u64::MAX,
+            body: Bytes::new(),
+        };
+        proofs.remember("10.0.0.2:47990", &host);
+        proofs.remember("10.0.0.3:47990", &Outcome::Refused(NOT_A_HOST));
+        // `recall` and `would_ask` agree: the meter counts what `prove` would send.
+        let answers = |key, pin| {
+            let known = proofs.recall(key, false, pin).is_some();
+            assert_eq!(known, !proofs.would_ask(key, false, pin), "{key} {pin:?}");
+            known
+        };
+        assert!(answers("10.0.0.2:47990", Some([1; 32])));
+        assert!(answers("10.0.0.2:47990", None));
+        assert!(!answers("10.0.0.2:47990", Some([9; 32])));
+        assert!(
+            answers("10.0.0.3:47990", Some([9; 32])),
+            "a refusal has no identity"
+        );
     }
 
     /// A host's answer, made by the host: every key signs the plane, and the P-256 identity

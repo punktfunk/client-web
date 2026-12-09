@@ -118,10 +118,10 @@ pub async fn typed(
     };
     let key = format!("{addr}:{port}");
     let fresh = plane(&req, &url);
-    if let Some(refused) = crate::proof::over_meter(&hosts, req.extensions(), &key, fresh) {
+    let pin = hosts.pin_at(&key);
+    if let Some(refused) = crate::proof::over_meter(&hosts, req.extensions(), &key, fresh, pin) {
         return refused;
     }
-    let pin = hosts.pin_at(&key);
     unlisted(&hosts, &addr, port, pin, url, req).await
 }
 

@@ -135,8 +135,8 @@ async fn open(
     if !to.listed {
         let key = format!("{}:{}", to.addr, to.mgmt);
         if to.typed {
-            if let Some(refused) = crate::proof::over_meter(&hosts, &parts.extensions, &key, false)
-            {
+            let ext = &parts.extensions;
+            if let Some(refused) = crate::proof::over_meter(&hosts, ext, &key, false, to.pin) {
                 return refused;
             }
         }
