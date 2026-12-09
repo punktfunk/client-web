@@ -2,8 +2,8 @@
 //! networks that block the plane's UDP (`web-client-tcp-bridge.md` §3).
 //!
 //! The bridge dials the plane the way the page would, pinned to the hash the page verified, and
-//! moves bytes. It reads one thing, the tag that says which of the session's streams a message
-//! belongs to. A datagram the WebSocket cannot take in time is dropped, as UDP would drop it; the
+//! moves bytes. It reads the tag that says which of the session's streams a message belongs to;
+//! before a pairing it also reads the host's identity over that plane's `/mgmt`. A datagram the WebSocket cannot take in time is dropped, as UDP would drop it; the
 //! client already recovers from that.
 
 mod frame;
@@ -216,6 +216,9 @@ async fn admission(
             if published != Some((target.port, target.hash)) {
                 return Err((close_code::POLICY, NOT_PUBLISHED));
             }
+            let slot = pools
+                .pairing(a.who)
+                .map_err(|say| (close_code::AGAIN, say))?;
             // The page pins the identity this server relayed the plane under: the plane's holder
             // must serve that identity too, or this server's path to the host is someone else's.
             let key = format!("{}:{}", a.to.addr, a.to.mgmt);
@@ -227,9 +230,6 @@ async fn admission(
                 Some(false) => return Err((close_code::POLICY, NOT_PUBLISHED)),
                 None => return Err((close_code::AGAIN, UNANSWERED)),
             }
-            let slot = pools
-                .pairing(a.who)
-                .map_err(|say| (close_code::AGAIN, say))?;
             Ok((slot, true))
         }
         _ => Err((close_code::PROTOCOL, "unknown message")),
