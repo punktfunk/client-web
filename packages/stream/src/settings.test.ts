@@ -5,10 +5,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const store = new Map<string, string>();
+let blocked = false;
+const guard = <T>(f: () => T): T => {
+  if (blocked) throw new Error("storage blocked");
+  return f();
+};
 globalThis.localStorage = {
-  getItem: (k: string) => store.get(k) ?? null,
-  setItem: (k: string, v: string) => void store.set(k, v),
-  removeItem: (k: string) => void store.delete(k),
+  getItem: (k: string) => guard(() => store.get(k) ?? null),
+  setItem: (k: string, v: string) => guard(() => void store.set(k, v)),
+  removeItem: (k: string) => guard(() => void store.delete(k)),
 } as Storage;
 const { DEFAULTS, settings } = await import("./settings.ts");
 const stored = () => JSON.parse(store.get("pf.settings") ?? "{}") as Record<string, unknown>;
@@ -49,4 +54,20 @@ test("raw mouse input is off until it is chosen", () => {
   assert.equal(settings.set({ rawMouse: "yes" as never }).rawMouse, false, "anything but true reads as off");
   assert.equal(settings.set({ rawMouse: true }).rawMouse, true);
   assert.deepEqual(stored(), { rawMouse: true });
+});
+
+test("a change storage refuses is kept for the visit, with the ones before it", () => {
+  store.clear();
+  blocked = true;
+  try {
+    settings.set({ fps: 120 });
+    const next = settings.set({ audio: false });
+    assert.equal(next.fps, 120);
+    assert.equal(next.audio, false);
+    assert.deepEqual([settings.get().fps, settings.get().audio], [120, false]);
+  } finally {
+    blocked = false;
+  }
+  settings.set({ hdr: false });
+  assert.deepEqual(stored(), { fps: 120, audio: false, hdr: false }, "storage back: the held choices are written");
 });

@@ -100,13 +100,18 @@ export const DEFAULTS: Settings = {
 const KEY = "pf.settings";
 const CODECS: ReadonlyArray<Settings["codec"]> = ["auto", "h264", "hevc", "av1"];
 
+/** What storage refused to keep, so the next read and write still see it. Null while storage works. */
+let held: Settings | null = null;
+
 /**
- * Stored values are merged over the defaults, never trusted to be complete: a build that adds a
- * setting must not find `undefined` in the field it just introduced, and one that removes a
- * setting must not carry the dead key forward. The merge does both.
+ * `get` returns the stored values merged over the defaults, never trusted to be complete: a build
+ * that adds a setting must not find `undefined` in the field it just introduced, and one that
+ * removes a setting must not carry the dead key forward. When storage refuses a write, the
+ * choices stay in memory for this visit and `get` returns them.
  */
 export const settings = {
   get(): Settings {
+    if (held) return { ...held };
     try {
       const raw = JSON.parse(localStorage.getItem(KEY) ?? "") as Partial<Settings>;
       return sane({ ...DEFAULTS, ...raw });
@@ -123,12 +128,16 @@ export const settings = {
     );
     try {
       localStorage.setItem(KEY, JSON.stringify(chosen));
+      held = null;
     } catch {
-      // Storage blocked or full: the choice holds for this visit.
+      // Storage blocked or full: this visit keeps the choice in memory.
+      held = next;
     }
     return next;
   },
+  /** Back to the defaults, in storage and in memory. */
   reset(): Settings {
+    held = null;
     try {
       localStorage.removeItem(KEY);
     } catch {
