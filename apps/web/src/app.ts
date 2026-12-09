@@ -60,6 +60,7 @@ import {
 } from "@punktfunk/stream";
 import { type Configured, readConfig, type ServerConfig } from "./config.ts";
 import { m } from "./paraglide/messages.js";
+import { getLocale } from "./paraglide/runtime.js";
 import { apiText } from "./words.ts";
 import { ConsoleUi } from "./ui/console.ts";
 import { noop, WebShell } from "./ui/shell.tsx";
@@ -1698,6 +1699,8 @@ declare const __PF_TRANSPORT_HOST__: string | undefined;
 
 // Before anything logs, so a log sent to a host has the whole visit in it.
 captureLog();
+// The messages follow the browser's language and nothing changes it later, so once is enough.
+document.documentElement.lang = getLocale();
 
 const uiCanvas = document.getElementById("pf-ui") as HTMLCanvasElement;
 const videoCanvas = document.getElementById("pf-video") as HTMLCanvasElement;
