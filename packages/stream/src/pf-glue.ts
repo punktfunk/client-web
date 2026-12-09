@@ -18,8 +18,10 @@ interface PfSigner {
 
 interface PfCred {
   keys: Record<string, CryptoKeyPair>;
+  loading: Record<string, Promise<CryptoKeyPair>>;
   key: CryptoKeyPair | null;
   load(slot: string): Promise<CryptoKeyPair>;
+  read(slot: string): Promise<CryptoKeyPair>;
   generate(slot: string): Promise<CryptoKeyPair>;
   params(key: CryptoKey): AlgorithmIdentifier | EcdsaParams;
   signer(slot: string): PfSigner;
@@ -109,13 +111,28 @@ mergeInto(LibraryManager.library, {
   // where this browser's WebCrypto has it and P-384 elsewhere. The engine picks one per host.
   $pfCred: {
     keys: {},
+    // Each slot's read in flight.
+    loading: {},
     // The key `pf_device_init` bound, which `pf_device_sign` signs with.
     key: null,
 
     // A slot's keypair, generated on first use and reused forever after. A new key is a new
-    // device as far as the host is concerned, so losing it means pairing again.
+    // device as far as the host is concerned, so losing it means pairing again. Every caller
+    // while the slot is being read gets that read's key: two reads that both find nothing would
+    // mint two keys, and the second `put` would replace the first.
     load: function (slot: string): Promise<CryptoKeyPair> {
       if (pfCred.keys[slot]) return Promise.resolve(pfCred.keys[slot]);
+      if (pfCred.loading[slot]) return pfCred.loading[slot];
+      const reading = pfCred.read(slot);
+      pfCred.loading[slot] = reading;
+      const done = function () {
+        if (pfCred.loading[slot] === reading) delete pfCred.loading[slot];
+      };
+      reading.then(done, done);
+      return reading;
+    },
+
+    read: function (slot: string): Promise<CryptoKeyPair> {
       return pfCred.db().then(function (db) {
         return new Promise<CryptoKeyPair | undefined>(function (resolve, reject) {
           const tx = db.transaction("keys", "readonly").objectStore("keys").get(slot);
@@ -274,9 +291,9 @@ mergeInto(LibraryManager.library, {
   pf_refused: function (code: number, ptr: number, len: number): void {
     // After `pf_ctl_recv` returns: the engine tears the session down in answer, and doing that
     // from inside the call that holds it aborts the module.
-    const reason = UTF8ToString(ptr, len);
+    const said = UTF8ToString(ptr, len);
     queueMicrotask(function () {
-      if (Module.__pfOnRefused) Module.__pfOnRefused(code, reason);
+      if (Module.__pfOnRefused) Module.__pfOnRefused(code, said);
     });
   },
 

@@ -44,8 +44,10 @@ export class WtCarrier implements Carrier {
       },
       (e) => {
         // WebKit rejects here on any close by the host, with nothing attached — not even the
-        // close code. `Refused` on a stream is what carries the reason in that engine.
-        if (live()) this.feed.closed(-1, (e as { message?: string }).message ?? "");
+        // close code. `Refused` on a stream carries the reason; the browser's text is for the log.
+        if (!live()) return;
+        console.warn("punktfunk: WebTransport closed:", (e as { message?: string })?.message);
+        this.feed.closed(-1, "");
       },
     );
     return new Promise((resolve, reject) => {
@@ -63,8 +65,13 @@ export class WtCarrier implements Carrier {
           const w = datagrams.createWritable ? datagrams.createWritable() : datagrams.writable;
           this.writer = w.getWriter();
           this.openControl();
-          readUnis(wt.incomingUnidirectionalStreams, (bytes) => this.feed.uni(bytes));
-          void each(datagrams.readable, (d) => this.feed.datagram(d));
+          // A read that ends after `close` belongs to a connection the engine has left.
+          readUnis(wt.incomingUnidirectionalStreams, (bytes) => {
+            if (live()) this.feed.uni(bytes);
+          });
+          void each(datagrams.readable, (d) => {
+            if (live()) this.feed.datagram(d);
+          });
           resolve();
         },
         (e) => {
@@ -95,7 +102,9 @@ export class WtCarrier implements Carrier {
         this.ctl = ctl;
         // Every punktfunk/2 stream opens with its type; the control stream's is 0.
         ctl.write(new Uint8Array([0])).catch(() => {});
-        void each(stream.readable, (bytes) => this.feed.control(bytes));
+        void each(stream.readable, (bytes) => {
+          if (this.wt === wt) this.feed.control(bytes);
+        });
         // Rust sends its hello once the stream exists, not before: the host has nothing to reply on.
         this.feed.controlReady();
       },

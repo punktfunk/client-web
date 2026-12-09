@@ -116,12 +116,18 @@ pub fn take_ask(want_keyframe: bool, pending: &mut Option<(u32, u32)>) -> Option
     )
 }
 
-/// The open ask, numbered as the host reads it: each number once, however often it arrives.
+/// The page's feedback datagrams: an ask number per recovery ask, and the levels every datagram
+/// carries, which are the last closed report window with its fields, the link rate and the
+/// shape. The host acts on each window number and ask number once, however many copies arrive.
 #[derive(Default)]
 pub struct Asks {
     seq: u16,
     newest: Option<u32>,
     open: Option<Open>,
+    /// The last closed window: its number (`0` before the first) and fields.
+    report: Feedback,
+    link_kbps: u32,
+    shape: u8,
 }
 
 struct Open {
@@ -173,19 +179,49 @@ impl Asks {
         Some(self.feedback())
     }
 
-    fn feedback(&self) -> Feedback {
-        let Some(o) = &self.open else {
-            return Feedback::default();
+    /// One closed report window, numbered: `report` holds only its fields. It rides every
+    /// datagram until the next window closes.
+    pub fn window(&mut self, report: Feedback) -> Feedback {
+        self.report = Feedback {
+            window: self.report.window.wrapping_add(1).max(1),
+            ..report
         };
-        Feedback {
-            ask: self.seq,
-            keyframe: o.ask == Ask::Keyframe,
-            invalidate: match o.ask {
+        self.feedback()
+    }
+
+    /// The link rate, a level. `Some` when it moved: one datagram tells the host at once.
+    pub fn link(&mut self, kbps: u32) -> Option<Feedback> {
+        (self.link_kbps != kbps).then(|| {
+            self.link_kbps = kbps;
+            self.feedback()
+        })
+    }
+
+    /// The frame shape, a level. `Some` when it moved: the page sends no per-frame datagram for
+    /// it to ride on.
+    pub fn shape(&mut self, shape: u8) -> Option<Feedback> {
+        (self.shape != shape).then(|| {
+            self.shape = shape;
+            self.feedback()
+        })
+    }
+
+    /// The levels, and the open ask if there is one.
+    fn feedback(&self) -> Feedback {
+        let mut fb = Feedback {
+            link_kbps: self.link_kbps,
+            shape: self.shape,
+            ..self.report
+        };
+        if let Some(o) = &self.open {
+            fb.ask = self.seq;
+            fb.keyframe = o.ask == Ask::Keyframe;
+            fb.invalidate = match o.ask {
                 Ask::Rfi(first, last) => Some((first, last)),
                 Ask::Keyframe => None,
-            },
-            ..Feedback::default()
+            };
         }
+        fb
     }
 }
 
@@ -274,6 +310,14 @@ mod tests {
             .count();
         assert_eq!(trips, 1);
         assert!(f.starved(), "raised on an open gate");
+    }
+
+    /// Window numbers run from 1 and skip `0` when they wrap.
+    #[test]
+    fn the_window_number_skips_0() {
+        let mut asks = Asks::default();
+        asks.report.window = u32::MAX;
+        assert_eq!(asks.window(Feedback::default()).window, 1);
     }
 
     #[test]

@@ -4,11 +4,11 @@
 import { setWords } from "@punktfunk/stream";
 import { m } from "./paraglide/messages.js";
 
-/** The host's messages by id: its API errors, seat lines, launch verdicts and refusals. A host
- *  names one by a string, so these are looked up by key and are the only ones kept whole. */
+/** The host's messages by id: its API errors, seat lines, launch verdicts, refusals and closes. A
+ *  host names one by a string, so these are looked up by key and are the only ones kept whole. */
 const HOST: Record<string, (params: Record<string, string>) => string> = {};
 for (const [path, module] of Object.entries(
-  import.meta.glob("./paraglide/messages/{apierr,launch,seatline,reject}_*.js", { eager: true }),
+  import.meta.glob("./paraglide/messages/{apierr,launch,seatline,reject,close}_*.js", { eager: true }),
 )) {
   const id = path.slice(path.lastIndexOf("/") + 1, -".js".length);
   HOST[id] = (module as Record<string, (params: Record<string, string>) => string>)[id]!;
@@ -108,6 +108,18 @@ setWords(
     reject_host_power: m.reject_host_power,
     reject_access_expired: m.reject_access_expired,
     reject_approval_timeout: m.reject_approval_timeout,
+    reject_not_armed: m.reject_not_armed,
+    reject_bound_other: m.reject_bound_other,
+    reject_rate_limited: m.reject_rate_limited,
+    reject_identity_required: m.reject_identity_required,
+    reject_denied: m.reject_denied,
+    reject_superseded: m.reject_superseded,
+    reject_wire_version: m.reject_wire_version,
+    ended_lost: m.ended_lost,
+    ended_closed: m.ended_closed,
+    ended_no_codec: m.ended_no_codec,
+    ended_decode_failed: m.ended_decode_failed,
+    pair_failed: m.pair_failed,
     browser_overlay_carrier_ws: m.browser_overlay_carrier_ws,
     browser_notice_no_hdr: m.browser_notice_no_hdr,
     browser_codec_fallback: m.browser_codec_fallback,

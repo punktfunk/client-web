@@ -3,7 +3,8 @@
 //! The proof is one fixed request, `GET /api/v1/webtransport`, carrying nothing of a visitor's. A
 //! Punktfunk host answers with its plane's certificate hash, signed by the identity that served
 //! the request. A current host signs it with its browser key and ML-DSA-87 identity too, and that
-//! identity names both. Anything else has received that one request, and receives nothing more.
+//! identity names both. Unpinned, the same request goes once more over the plane that answer
+//! names, pinned to its hash. Anything else has received the one request, and receives nothing more.
 
 use crate::hosts::Hosts;
 use crate::lanes::Pass;
@@ -12,6 +13,7 @@ use axum::body::Bytes;
 use axum::http::{header, Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
+use punktfunk_core::provenance::CLIENT_ADDR_UNKNOWN;
 use punktfunk_core::tls::{cert_fingerprint, verify_plane_attestation, verify_plane_rollover};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -82,26 +84,33 @@ struct Entry {
     used: Instant,
 }
 
+impl Entry {
+    /// Whether this answers a proof of the address under `pin` now. A proven host is passed over
+    /// when the caller asks `fresh`, and when `pin` names another identity than the one proven:
+    /// the host at that address has changed.
+    fn answers(&self, fresh: bool, pin: Option<[u8; 32]>) -> bool {
+        let moved = match &self.outcome {
+            Outcome::Host { fp, .. } => fresh || pin.is_some_and(|p| p != *fp),
+            _ => false,
+        };
+        self.until > Instant::now() && !moved
+    }
+}
+
 /// What each address turned out to be, while it holds.
 #[derive(Default)]
 pub struct Proofs(Mutex<HashMap<String, Entry>>);
 
 impl Proofs {
-    /// Whether proving `key` now would send the address its request.
-    pub fn would_ask(&self, key: &str, fresh: bool) -> bool {
+    /// Whether proving `key` under `pin` now would send the address its request.
+    pub fn would_ask(&self, key: &str, fresh: bool, pin: Option<[u8; 32]>) -> bool {
         let all = self.0.lock().unwrap();
-        all.get(key).is_none_or(|e| {
-            e.until <= Instant::now() || (fresh && matches!(e.outcome, Outcome::Host { .. }))
-        })
+        !all.get(key).is_some_and(|e| e.answers(fresh, pin))
     }
 
-    fn recall(&self, key: &str, fresh: bool) -> Option<Outcome> {
+    fn recall(&self, key: &str, fresh: bool, pin: Option<[u8; 32]>) -> Option<Outcome> {
         let mut all = self.0.lock().unwrap();
-        let entry = all.get_mut(key)?;
-        let stale = entry.until <= Instant::now();
-        if stale || (fresh && matches!(entry.outcome, Outcome::Host { .. })) {
-            return None;
-        }
+        let entry = all.get_mut(key).filter(|e| e.answers(fresh, pin))?;
         entry.used = Instant::now();
         Some(entry.outcome.clone())
     }
@@ -135,11 +144,17 @@ impl Proofs {
     }
 }
 
-/// A stranger pays the proof meter for each request proving an address they typed would send.
-/// The `429` when they are over it.
-pub fn over_meter(hosts: &Hosts, ext: &Extensions, key: &str, fresh: bool) -> Option<Response> {
+/// A stranger pays the proof meter for each request proving an address they typed would send,
+/// under the `pin` that proof would use. The `429` when they are over it.
+pub fn over_meter(
+    hosts: &Hosts,
+    ext: &Extensions,
+    key: &str,
+    fresh: bool,
+    pin: Option<[u8; 32]>,
+) -> Option<Response> {
     let stranger = ext.get::<Pass>().is_none_or(Pass::stranger);
-    if !stranger || !hosts.proofs.would_ask(key, fresh) {
+    if !stranger || !hosts.proofs.would_ask(key, fresh, pin) {
         return None;
     }
     let who = ext.get::<Visitor>().and_then(|v| v.addr);
@@ -151,8 +166,10 @@ pub fn over_meter(hosts: &Hosts, ext: &Extensions, key: &str, fresh: bool) -> Op
         .map(crate::origin::too_many)
 }
 
-/// The proof for `addr:port`: remembered, or fetched now under `pin`. `fresh` passes over a
-/// remembered host, for the page's own plane request: a host that restarted has a new plane.
+/// The proof for `addr:port`: remembered, or fetched now under `pin`. A remembered host proven
+/// under another identity than `pin` is fetched again. `fresh` passes over a remembered host, for
+/// the page's own plane request: a host that restarted has a new plane. A fetch made under no
+/// pin is [`bound`] before its identity is kept.
 pub async fn prove(
     hosts: &Hosts,
     addr: &str,
@@ -161,10 +178,13 @@ pub async fn prove(
     fresh: bool,
 ) -> Outcome {
     let key = format!("{addr}:{port}");
-    if let Some(known) = hosts.proofs.recall(&key, fresh) {
+    if let Some(known) = hosts.proofs.recall(&key, fresh, pin) {
         return known;
     }
-    let outcome = fetch(addr, port, pin).await;
+    let mut outcome = fetch(addr, port, pin).await;
+    if pin.is_none() {
+        outcome = bound(addr, outcome).await;
+    }
     match &outcome {
         Outcome::Host {
             fp,
@@ -254,6 +274,80 @@ async fn fetch(addr: &str, port: u16, pin: Option<[u8; 32]>) -> Outcome {
         StatusCode::NOT_FOUND if a.json && host_error(&a.body) => Outcome::NoPlane(a.body),
         _ => Outcome::Refused(NOT_A_HOST),
     }
+}
+
+/// A first proof asks the plane it found, too. The TLS leaf proves only that the identity names
+/// the plane; the holder of the plane's certificate must serve that identity as well, or the
+/// answer came from someone on the path. A plane that doesn't answer leaves the address unproven.
+async fn bound(addr: &str, outcome: Outcome) -> Outcome {
+    let (fp, plane_port, plane_hash) = match &outcome {
+        Outcome::Host {
+            fp,
+            plane_port,
+            plane_hash,
+            ..
+        } => (*fp, *plane_port, *plane_hash),
+        _ => return outcome,
+    };
+    match plane_serves(addr, plane_port, plane_hash, fp).await {
+        None => Outcome::Unreachable,
+        Some(true) => outcome,
+        Some(false) => {
+            tracing::warn!(host = %addr, "the plane serves another identity than the proof's");
+            Outcome::Refused(NOT_A_HOST)
+        }
+    }
+}
+
+/// Whether the plane at `addr:port`, pinned to `hash`, serves an answer naming `hash` signed by
+/// the identity `fp`. `None` when it doesn't answer in time.
+pub async fn plane_serves(addr: &str, port: u16, hash: [u8; 32], fp: [u8; 32]) -> Option<bool> {
+    let copy = over_plane(addr, port, hash).await?;
+    Some(matches!(attested(copy, Some(fp)), Outcome::Host { plane_hash: h, .. } if h == hash))
+}
+
+/// `GET /api/v1/webtransport` over `/mgmt` on the plane at `addr:port`, pinned to `hash`, as a
+/// page sends it through its tunnel (`packages/stream/src/tunnel.ts`): four bytes of big-endian
+/// length, a JSON head, a body to FIN, both ways. The body of a `200` that came whole in time;
+/// the connection closes when it goes out of scope.
+async fn over_plane(addr: &str, port: u16, hash: [u8; 32]) -> Option<Bytes> {
+    let target = crate::bridge::plane::Target {
+        addr: addr.to_owned(),
+        port,
+        hash,
+        origin: None,
+        client: CLIENT_ADDR_UNKNOWN.to_owned(),
+    };
+    let read = async {
+        let conn = crate::bridge::plane::dial(&target, "/mgmt").await.ok()?;
+        let (mut tx, mut rx) = conn.open_bi().await.ok()?.await.ok()?;
+        let head = br#"{"m":"GET","p":"/api/v1/webtransport","h":[]}"#;
+        let len = (head.len() as u32).to_be_bytes();
+        tx.write_all(&[&len[..], &head[..]].concat()).await.ok()?;
+        tx.finish().await.ok()?;
+        let mut reply = Vec::new();
+        let mut buf = [0; 16 * 1024];
+        while let Some(n) = rx.read(&mut buf).await.ok()? {
+            if reply.len() + n > MAX_BODY {
+                return None;
+            }
+            reply.extend_from_slice(&buf[..n]);
+        }
+        tunnel_ok(&reply)
+    };
+    tokio::time::timeout(TIMEOUT, read).await.ok().flatten()
+}
+
+/// The body of a tunnel reply whose head says `200`.
+fn tunnel_ok(reply: &[u8]) -> Option<Bytes> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        s: u16,
+    }
+    let (len, rest) = reply.split_first_chunk::<4>()?;
+    let (head, body) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+    let head: Head = serde_json::from_slice(head).ok()?;
+    (head.s == 200).then(|| Bytes::copy_from_slice(body))
 }
 
 /// The plane a listed host publishes, as it says: the operator's list vouches for the host, so
@@ -381,7 +475,34 @@ mod tests {
         proofs.remember("10.0.0.2:47990", &host);
         let until = proofs.0.lock().unwrap()["10.0.0.2:47990"].until;
         assert!(until <= Instant::now() + PLANE_LIFE);
-        assert!(proofs.recall("10.0.0.2:47990", false).is_some());
+        assert!(proofs.recall("10.0.0.2:47990", false, None).is_some());
+    }
+
+    #[test]
+    fn a_remembered_host_is_stale_under_another_pin() {
+        let proofs = Proofs::default();
+        let host = Outcome::Host {
+            fp: [1; 32],
+            plane_port: 9778,
+            plane_hash: [2; 32],
+            expires: u64::MAX,
+            body: Bytes::new(),
+        };
+        proofs.remember("10.0.0.2:47990", &host);
+        proofs.remember("10.0.0.3:47990", &Outcome::Refused(NOT_A_HOST));
+        // `recall` and `would_ask` agree: the meter counts what `prove` would send.
+        let answers = |key, pin| {
+            let known = proofs.recall(key, false, pin).is_some();
+            assert_eq!(known, !proofs.would_ask(key, false, pin), "{key} {pin:?}");
+            known
+        };
+        assert!(answers("10.0.0.2:47990", Some([1; 32])));
+        assert!(answers("10.0.0.2:47990", None));
+        assert!(!answers("10.0.0.2:47990", Some([9; 32])));
+        assert!(
+            answers("10.0.0.3:47990", Some([9; 32])),
+            "a refusal has no identity"
+        );
     }
 
     /// A host's answer, made by the host: every key signs the plane, and the P-256 identity

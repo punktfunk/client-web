@@ -172,6 +172,8 @@ export class AudioPipe {
   private errors = 0;
   private underruns = 0;
   private readonly off: Array<() => void> = [];
+  /** `close` has run: a load that was still going is no fault when it rejects. */
+  private closed = false;
   /** Frames that arrived before the worklet was ready. Bounded: it is a start-up gap, not a queue. */
   private early: Array<{ data: Uint8Array; ptsNs: number }> = [];
 
@@ -186,14 +188,25 @@ export class AudioPipe {
     return typeof AudioDecoder === "function" && typeof AudioWorkletNode === "function";
   }
 
-  /** Install the callback and bring the graph up. Frames before it is ready are held briefly. */
+  /** Install the callback and bring the graph up. Frames before it is ready are held briefly. A
+   *  graph that will not start closes the pipe and reports `unsupported`, as a browser without
+   *  `AudioDecoder` does. */
   attach(): void {
     if (!AudioPipe.supported()) {
       this.state = "unsupported";
       return;
     }
     this.mod.__pfOnAudioFrame = (data, seq, ptsNs) => this.frame(data, seq, ptsNs);
-    void this.open();
+    void this.open().catch((e) => this.failed(e));
+  }
+
+  /** `open` threw: the worklet did not load, or the context or decoder refused. A `close` that
+   *  raced the load rejects it too, and that is not a fault. */
+  private failed(e: unknown): void {
+    if (this.closed) return;
+    console.error("punktfunk: audio", e);
+    this.close();
+    this.state = "unsupported";
   }
 
   private async open(): Promise<void> {
@@ -327,6 +340,7 @@ export class AudioPipe {
   }
 
   close(): void {
+    this.closed = true;
     delete this.mod.__pfOnAudioFrame;
     for (const f of this.off.splice(0)) f();
     this.early.length = 0;

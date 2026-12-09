@@ -15,7 +15,7 @@
 use punktfunk_core::quic::v2::msg::V2Message;
 use punktfunk_core::quic::{
     auth_signed_message, pair_signed_message, pake, AuthResponse, PairChallenge, PairProof,
-    PairRequest, PairResult,
+    PairRequest, PairResult, HELLO_NAME_MAX,
 };
 use std::cell::RefCell;
 
@@ -218,8 +218,14 @@ pub fn auth_response(raw_sig: &[u8]) -> Option<Vec<u8>> {
 
 /// Start pairing: SPAKE2 role A over the PIN, bound to this device key and this connection's
 /// certificate. Nothing is sent yet: the request waits in [`Cred::NeedsSignature`] for the page
-/// to sign it, and [`pair_request`] makes the frame. `false` without a key.
+/// to sign it, and [`pair_request`] makes the frame. `false` without a key. The name is cut to
+/// [`HELLO_NAME_MAX`] bytes on a char boundary first, so the bytes signed are the bytes sent.
 pub fn pair_begin(pin: &str, name: &str) -> bool {
+    let mut cut = name.len().min(HELLO_NAME_MAX);
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let name = &name[..cut];
     CRED.with(|c| {
         let mut c = c.borrow_mut();
         if c.spki.is_empty() {
@@ -462,6 +468,22 @@ mod tests {
         );
         assert_eq!((req.device_key.as_slice(), phase()), (spki, Cred::Pairing));
         assert!(pair_request(&[7; 64]).is_none(), "spent");
+    }
+
+    /// A name past the wire's cap is cut on a char boundary before it is signed, so the host
+    /// decodes the request and checks the signature over the name it got.
+    #[test]
+    fn a_long_name_is_cut_before_it_is_signed() {
+        load(b"a device key", [0x42; 32]);
+        let long = format!("{}\u{00fc}", "x".repeat(HELLO_NAME_MAX - 1));
+        assert!(pair_begin("1234", &long));
+        let signed = signing_message();
+        let req = body::<PairRequest>(&pair_request(&[7; 64]).unwrap());
+        assert_eq!(req.name, "x".repeat(HELLO_NAME_MAX - 1));
+        assert_eq!(
+            signed,
+            pair_signed_message(&[0x42; 32], &req.spake_a, &req.name)
+        );
     }
 
     /// A session challenge can't take over a pairing that waits on its signature.

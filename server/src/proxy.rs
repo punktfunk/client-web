@@ -118,10 +118,10 @@ pub async fn typed(
     };
     let key = format!("{addr}:{port}");
     let fresh = plane(&req, &url);
-    if let Some(refused) = crate::proof::over_meter(&hosts, req.extensions(), &key, fresh) {
+    let pin = hosts.pin_at(&key);
+    if let Some(refused) = crate::proof::over_meter(&hosts, req.extensions(), &key, fresh, pin) {
         return refused;
     }
-    let pin = hosts.pin_at(&key);
     unlisted(&hosts, &addr, port, pin, url, req).await
 }
 
@@ -522,7 +522,7 @@ fn only(from: &HeaderMap, names: &[HeaderName]) -> HeaderMap {
 mod tests {
     use crate::config::Listed;
     use crate::hosts::Hosts;
-    use crate::testing::{upstream, Plane};
+    use crate::testing::{upstream, upstream_publishing, Plane};
     use crate::visitor::{Machine, TEST};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -726,6 +726,33 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert!(body.contains("Punktfunk host"), "{body}");
         assert_eq!(up.asked(), ["GET /api/v1/webtransport"]);
+        assert_eq!(hosts.pin_at(&at), None);
+    }
+
+    /// A first proof reads the plane back over its own certificate. A party on the path that
+    /// names the host's plane under its own identity is refused, and a plane that doesn't answer
+    /// under its hash leaves the address unproven. Neither is pinned.
+    #[tokio::test]
+    async fn a_first_proof_holds_only_when_the_plane_serves_the_identity() {
+        punktfunk_core::tls::install_default_provider();
+        let hosts = hosts("bound", Vec::new(), TEST);
+        let on_path = upstream(Plane::Hijacked).await;
+        let at = format!("127.0.0.1:{}", on_path.port);
+        let (status, body) = get(&hosts, &format!("/a/{at}/api/v1/webtransport")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body.contains("Punktfunk host"), "{body}");
+        assert_eq!(hosts.pin_at(&at), None);
+
+        let (server, port, _) = crate::testing::plane();
+        tokio::spawn(async move {
+            loop {
+                let _ = server.accept().await.await;
+            }
+        });
+        let unheard = upstream_publishing(Plane::Attested, (port, [0xab; 32])).await;
+        let at = format!("127.0.0.1:{}", unheard.port);
+        let (status, _) = get(&hosts, &format!("/a/{at}/api/v1/webtransport")).await;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
         assert_eq!(hosts.pin_at(&at), None);
     }
 

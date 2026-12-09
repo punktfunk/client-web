@@ -36,6 +36,7 @@ import {
   type ProfilePick,
   reqOf,
   type ScreenTargets,
+  settings,
   statusOf,
   tizen,
   tvBack,
@@ -45,6 +46,7 @@ import { getLocale } from "../paraglide/runtime.js";
 import { CjkFonts, familyFor } from "./cjk-font.ts";
 import { FrameMeter, type Row, type Step, Sweep, table } from "./console-cost.ts";
 import { hostRow, originFor } from "./console-hosts.ts";
+import { pageSettings, startMode } from "./console-settings.ts";
 import { coverBytes } from "./cover.ts";
 import type { Actions, HostCard, Screen, Ui } from "./types.ts";
 
@@ -151,11 +153,15 @@ export class ConsoleUi implements Ui {
   /** The console's Auto-wake setting, which the Home rows carry: off, OK dials a sleeping host
    *  without waking it. */
   private autoWake = savedSettings()["auto_wake"] !== false;
+  /** The settings snapshot the page last heard, the start values until the console sends one. */
+  private seen: Record<string, unknown> = {};
   /** The shelf the console was last handed, and which covers it already has. */
   private shelf: string | null = null;
   private gamesSent = "";
   /** The titles last pushed. A refresh replaces the list, and the same count can hold others. */
   private entriesSent: readonly LibraryEntry[] = [];
+  /** The covers asked for on this shelf, a failed one included. A new shelf or a re-asked
+   *  library clears it. */
   private artSent = new Set<string>();
   /** A step the console asked for that waits on the engine: a PIN for a pairing it must dial
    *  first, a request for access, a title to start once the host is ready. */
@@ -428,14 +434,16 @@ export class ConsoleUi implements Ui {
     }
   }
 
-  /** What the console starts from. The reduced interface is a start-time fact: the console
-   *  reads its settings again only when the player changes one. */
+  /** What the console starts from: its saved settings, with the page's size, rate and bitrate
+   *  over them, because the page's stream reads those. The reduced interface is a start-time
+   *  fact: the console reads its settings again only when the player changes one. */
   private startSettings(): Record<string, unknown> {
-    const saved = savedSettings();
-    if (this.boot) return { ...saved, [REDUCED_KEY]: this.boot.reduced };
+    const start = { ...savedSettings(), ...startMode(settings.get()) };
+    this.seen = start;
+    if (this.boot) return { ...start, [REDUCED_KEY]: this.boot.reduced };
     // A set's graphics chip is far slower than its panel, as on the kit's other TV hosts. The
     // kit learns this default at the next pin; until then the page says it.
-    return tizen() ? { [REDUCED_KEY]: true, ...saved } : saved;
+    return tizen() ? { [REDUCED_KEY]: true, ...start } : start;
   }
 
   // --- what a frame costs ---------------------------------------------------------------------
@@ -670,7 +678,7 @@ export class ConsoleUi implements Ui {
       case "home":
         this.hosts = s.hosts;
         this.pushHosts();
-        if (s.error) this.fetchFailed("The host did not answer", s.error);
+        if (s.error) this.fetchFailed(m.dial_no_answer(), s.error);
         // Home only with the engine on no host: what the console asked for will not follow.
         this.dropPending();
         if (was?.kind === "streaming" || (this.dialled && was?.kind !== "home")) {
@@ -760,7 +768,7 @@ export class ConsoleUi implements Ui {
   }
 
   /** The library for the host the engine is on: its titles, their covers, what is running, and
-   *  its card's screens. */
+   *  its card's screens. Each cover is fetched once per shelf. */
   private library(s: Extract<Screen, { kind: "library" }>): void {
     // The console reaches a library only through a host it connected to, so it has a shelf.
     if (s.origin === null) return;
@@ -826,7 +834,7 @@ export class ConsoleUi implements Ui {
           const bytes = (await coverBytes(blob)) ?? new Uint8Array(await blob.arrayBuffer());
           if (this.shelf === origin) this.covers.push([origin, id, bytes]);
         } catch {
-          this.artSent.delete(id);
+          // A cover that fails stays asked for: a redraw is not a retry, a new shelf is.
         }
       });
     }
@@ -931,7 +939,9 @@ export class ConsoleUi implements Ui {
       } catch {
         // A private window: the settings last this visit.
       }
-      this.actions?.setSettings(pageSettings(e.settings));
+      const patch = pageSettings(e.settings, this.seen);
+      this.seen = e.settings;
+      if (Object.keys(patch).length > 0) this.actions?.setSettings(patch);
       const autoWake = e.settings["auto_wake"] !== false;
       if (autoWake !== this.autoWake) {
         this.autoWake = autoWake;
@@ -1044,7 +1054,7 @@ export class ConsoleUi implements Ui {
         const fp = str("fp_hex");
         const host = origin ? this.apiFor(origin) : undefined;
         if (host) return void this.answerProfiles(fp, host);
-        if (!origin) return this.pushProfiles(fp, { Failed: "This page doesn't know that host." });
+        if (!origin) return this.pushProfiles(fp, { Failed: m.link_host_not_saved() });
         this.profilesAsk = { origin, fp, at: performance.now() };
         this.actions?.connect(origin);
         return;
@@ -1215,7 +1225,8 @@ export class ConsoleUi implements Ui {
 
   /** Wake a host and keep the console's wake card current: seconds while the page's own wake
    *  polls it, then online (the console connects by itself if asked to) or timed out. A wake
-   *  that never went out takes the card down; the page's toast says why. */
+   *  that never went out takes the card down; the page's toast says why. Online without a
+   *  connect, the card goes after 1.5 s, unless another wake has replaced it. */
   private startWake(req: ConsoleReq, key: string, origin: string, then: boolean): void {
     this.endWake(false);
     const name = this.hosts.find((h) => h.origin === origin)?.name ?? key;
@@ -1230,7 +1241,11 @@ export class ConsoleUi implements Ui {
       if (online || timedOut) {
         clearInterval(w.timer);
         // Online without a connect to follow: the card has said so, and goes.
-        if (online && !then) window.setTimeout(() => this.endWake(true), 1500);
+        if (online && !then) {
+          window.setTimeout(() => {
+            if (this.waking === w) this.endWake(true);
+          }, 1500);
+        }
       }
     };
     const waking = { req, key, origin, name, then, since, timer: window.setInterval(tick, 1000) };
@@ -1310,21 +1325,4 @@ function savedSettings(): Record<string, unknown> {
   } catch {
     return {};
   }
-}
-
-/** The part of the console's settings the page's own stream reads: size, rate and bitrate. */
-function pageSettings(s: Record<string, unknown>): { width?: number; height?: number; fps?: number; bitrateKbps?: number } {
-  const n = (k: string) => (typeof s[k] === "number" ? (s[k] as number) : undefined);
-  const out: { width?: number; height?: number; fps?: number; bitrateKbps?: number } = {};
-  const width = n("width");
-  const height = n("height");
-  const fps = n("refresh_hz");
-  const bitrate = n("bitrate_kbps");
-  if (width !== undefined && height !== undefined) {
-    out.width = width;
-    out.height = height;
-  }
-  if (fps) out.fps = fps;
-  if (bitrate !== undefined) out.bitrateKbps = bitrate;
-  return out;
 }

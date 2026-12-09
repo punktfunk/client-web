@@ -12,12 +12,12 @@
 // two are the same `TypeError` and only one of them is worth explaining.
 //
 // **Identity.** `GET /api/v1/webtransport` is unauthenticated and has to be — a browser that has
-// never paired holds no credential — so a first connection is trust-on-first-use, exactly as the
-// native clients' is, and PAKE pairing is what actually proves the host. Afterwards it is not:
-// pairing stores the host's long-lived fingerprint, the route publishes that identity's signature
-// over the short-lived WebTransport hash, and `verify` refuses to dial a host that cannot produce
-// it. A 0.49 host also signs the hash with a P-384 browser key and an ML-DSA-87 identity, which
-// its P-256 identity names; a browser pins those two in its place (`HostKeys`).
+// never paired holds no credential. PAKE pairing proves only the plane's hash, so the identity it
+// pins is the one the plane serves over its own certificate (`Engine.prove`). From then on the
+// route publishes that identity's signature over the short-lived WebTransport hash, and `verify`
+// refuses to dial a host that cannot produce it. A 0.49 host also signs the hash with a P-384
+// browser key and an ML-DSA-87 identity, which its P-256 identity names; a browser pins those two
+// in its place (`HostKeys`).
 
 import { ours, serverFetch, TooMany } from "./pass.ts";
 import { words } from "./words.ts";
@@ -471,12 +471,12 @@ export async function hostFingerprint(plane: Plane): Promise<string | null> {
   return plane.host_cert_der ? sha256Hex(fromBase64(plane.host_cert_der)) : null;
 }
 
-/** What to store at pairing or approval: the identity, and the later keys the plane proves
- *  against it, confirmed at once. A plane whose later keys do not hold pins the identity alone,
- *  and the next connect refuses it. */
-export async function pairedPin(plane: Plane): Promise<KnownHost | null> {
-  const fingerprint = await hostFingerprint(plane);
-  if (!fingerprint) return null;
+/** What to store at pairing or approval: the identity, which must sign this plane's hash, and the
+ *  later keys the plane proves against it, confirmed at once. Throws for an identity that doesn't
+ *  sign. Later keys that do not hold pin the identity alone, and the next connect refuses it. */
+export async function pairedPin(plane: Plane): Promise<KnownHost> {
+  const fingerprint = (await hostFingerprint(plane)) ?? "";
+  await identitySigns(plane, fingerprint);
   const keys = await verify(plane, { fingerprint }).catch(() => undefined);
   return keys ? { fingerprint, keys, next: undefined } : { fingerprint };
 }

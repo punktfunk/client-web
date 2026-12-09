@@ -149,11 +149,14 @@ test("without ML-DSA-87 in WebCrypto, the P-384 browser key's signature is the o
   assert.deepEqual(await verify({ ...LATER, browser_sig: bend(LATER.browser_sig) }, { fingerprint, keys: named }), named);
 });
 
-test("pairing pins the later keys only when they hold", async () => {
+test("pairing pins an identity that signs, and its later keys only when they hold", async () => {
   const { fingerprint, named } = await laterPin();
   assert.deepEqual(await pairedPin(LATER), { fingerprint, keys: named, next: undefined });
   assert.deepEqual(await pairedPin({ ...LATER, rollover_sig: LATER.cert_hash_sig }), { fingerprint });
   assert.deepEqual(await pairedPin(VECTOR), { fingerprint: await hostFingerprint(VECTOR) });
+  await assert.rejects(() => pairedPin({ ...VECTOR, cert_hash_sig: bend(VECTOR.cert_hash_sig) }), /signature/);
+  const { cert_hash_sig: _sig, host_cert_der: _der, ...unattested } = VECTOR;
+  await assert.rejects(() => pairedPin(unattested), /doesn't prove its identity/i);
 });
 
 test("originOf takes https anywhere and http only on loopback", async () => {

@@ -1,10 +1,7 @@
 // Where the page runs, when that changes what it does.
 //
-// Two facts, both read from the runtime and never from the user agent: whether the page is
-// packaged — served from somewhere that is not `http(s):`, which is what a TV app is — and
-// whether it runs on Samsung's Tizen, where `window.tizen` exists. Everything a packaged page
-// does differently keys off these: how it reaches the host, which interface it starts in, what
-// it does when the set goes to standby. None of it is a setting, and none of it can be.
+// Packaged and Tizen come from the runtime (`location`, `window.tizen`); Apple comes from the
+// user agent, since a keyboard has no runtime object. None of it is a setting, and none of it can be.
 
 /** Samsung's Tizen web runtime, the parts this client reads. Present only on the set. */
 interface TizenGlobals {
@@ -33,6 +30,12 @@ export function packaged(): boolean {
 /** Samsung's Tizen, by the object the runtime installs — never by the user agent. */
 export function tizen(): boolean {
   return typeof window !== "undefined" && "tizen" in window;
+}
+
+/** An Apple platform (a Mac, an iPhone or an iPad), by the user agent. An iPad that asks for the
+ *  desktop site says `Macintosh`. Read on every call. */
+export function apple(): boolean {
+  return typeof navigator !== "undefined" && /Macintosh|iPhone|iPad/.test(navigator.userAgent);
 }
 
 const globals = (): TizenGlobals => (typeof window === "undefined" ? {} : (window as unknown as TizenGlobals));

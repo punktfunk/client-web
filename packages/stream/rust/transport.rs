@@ -206,7 +206,7 @@ pub fn send_datagram(datagram: &[u8]) -> bool {
     dgram::wrap(datagram).is_some_and(|framed| send_raw(&framed))
 }
 
-/// The client's feedback datagram: how the host hears a recovery ask.
+/// The client's feedback datagram: how the host hears a recovery ask and each report window.
 pub fn send_feedback(fb: &dgram::Feedback) -> bool {
     send_raw(&fb.encode())
 }

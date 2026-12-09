@@ -9,6 +9,7 @@
 // picker again is not still swallowing its own keystrokes.
 
 import type { PunktfunkModule } from "./emscripten.ts";
+import { apple } from "./platform.ts";
 import { type Action, type Device, Engine, keyName, MODIFIER_VKS, type Out, type Shortcuts } from "./shortcuts.ts";
 
 /** `InputKind`, by number. Kept beside the wire it mirrors. */
@@ -165,6 +166,9 @@ export class InputPipe {
    *  release lets go of them. */
   private underMeta = new Set<number>();
   private held = 0;
+  /** The Caps Lock state the host was last sent, undefined before the first. Only a Caps Lock
+   *  event on the stream path writes it, and a blur leaves it: the host's lock stays as it is. */
+  private hostCaps: boolean | undefined;
   /** The keyboard's shortcuts. Its ids are VKs with the modifiers folded (`FOLD`). */
   private readonly kb: Engine;
   /** The side of a folded modifier the host holds, by the engine's id. */
@@ -218,9 +222,11 @@ export class InputPipe {
    * Lock the pointer to the canvas. A plain lock reports the OS pointer's travel, its speed and
    * acceleration included, in every browser. `rawMouse` asks for the mouse's own counts instead;
    * a browser that has none rejects with `NotSupportedError` and gets the plain lock. Any other
-   * refusal (no gesture, an exit too recent) is not an error worth propagating.
+   * refusal (no gesture, an exit too recent) is not an error worth propagating. A browser with no
+   * pointer lock at all leaves the click as absolute input.
    */
   private lock(): void {
+    if (typeof this.canvas.requestPointerLock !== "function") return;
     const plain = () => Promise.resolve(this.canvas.requestPointerLock()).catch(() => {});
     if (!this.opts.rawMouse) return void plain();
     void Promise.resolve(this.canvas.requestPointerLock({ unadjustedMovement: true })).catch((e: unknown) =>
@@ -253,6 +259,12 @@ export class InputPipe {
     this.on(c, "pointercancel", (e: PointerEvent) => this.pointer(e, "up"));
     this.on(c, "wheel", (e: WheelEvent) => this.scroll(e), { passive: false });
     this.on(c, "contextmenu", (e: Event) => e.preventDefault());
+    // Back and forward navigate the page by default; the host gets both buttons from the pointer events.
+    const side = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) e.preventDefault();
+    };
+    this.on(c, "mouseup", side);
+    this.on(c, "auxclick", side);
     // A release that lands in another window or tab never comes back here.
     this.on(window, "blur", () => this.release());
     this.on(document, "visibilitychange", () => {
@@ -265,11 +277,15 @@ export class InputPipe {
     c.focus();
   }
 
+  /** The host lets go of every key, button, pad and finger, then every listener goes. After the
+   *  session ended those sends go nowhere. */
   detach(): void {
+    this.release();
+    for (const slot of this.touches.values()) this.mod._pf_input(KIND.TOUCH_UP, slot, 0, 0, 0);
+    this.touches.clear();
     for (const f of this.off.splice(0)) f();
     for (const pad of [...this.padState.keys()]) this.leave(pad);
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
-    this.touches.clear();
   }
 
   /**
@@ -350,6 +366,17 @@ export class InputPipe {
     e.preventDefault();
     // Held keys repeat on the host; the browser's own repeat would double them.
     if (down && e.repeat) return;
+    // Apple: the lock's state goes out, not the key's edges. The host toggles on a press, so a
+    // state other than the one it was last sent is one tap, never held, and a chord still matches.
+    if (e.code === "CapsLock" && apple() && e.getModifierState) {
+      const on = e.getModifierState("CapsLock");
+      if (on !== this.hostCaps) {
+        this.hostCaps = on;
+        this.feed(vk, true, e.metaKey);
+        this.feed(vk, false, e.metaKey);
+      }
+      return;
+    }
     this.feed(vk, down, e.metaKey);
   }
 

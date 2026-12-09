@@ -33,7 +33,7 @@ import { type Feed, wasmFeed } from "./carrier/feed.ts";
 import { WtCarrier } from "./carrier/wt.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { passFor, TooMany } from "./pass.ts";
-import { launchNotice, words } from "./words.ts";
+import { hostSaid, words } from "./words.ts";
 
 export type { AudioSnapshot, AudioState } from "./audio.ts";
 export type { MicState } from "./mic.ts";
@@ -49,6 +49,18 @@ const CLOSE = { QUIT: 0x51, PAIR_DENIED: 0x64, ACCESS_EXPIRED: 0x69, HOST_POWER:
 /** Where the stream plays was refused: an unknown profile, no seat, a seat taken or not up, a
  *  profile that wants its unlock. The host decides these only after it admitted the device. */
 const PLACEMENT_REFUSED = new Set<number>([0x6c, 0x6d, 0x6e, 0x6f, CLOSE.PROFILE_LOCKED]);
+/** The pairing gate's refusals, by close code. The host sends the code alone and leaves the
+ *  sentence to the client. */
+const PAIR_REFUSED: Readonly<Record<number, () => string>> = {
+  0x60: () => words.reject_not_armed(),
+  0x61: () => words.reject_bound_other(),
+  0x62: () => words.reject_rate_limited(),
+  0x63: () => words.reject_identity_required(),
+  0x64: () => words.reject_denied(),
+  0x65: () => words.reject_approval_timeout(),
+  0x66: () => words.reject_superseded(),
+  0x67: () => words.reject_wire_version(),
+};
 /** A carrier that never opened: no host was heard at all. */
 const NEVER_OPENED = -2;
 /** WebTransport, or a WebSocket through the page server's bridge. */
@@ -61,13 +73,19 @@ const carrierHint = new Map<string, CarrierKind>();
  *  carries one. */
 const WT_SILENCE_MS = 3000;
 
-/** How long `Offered` may last before the host is taken to have refused the credential. It
- *  closes the session without a message, so nothing else says so. */
-const OFFERED_GRACE_MS = 5000;
+/** How long a dial waits for the host's first answer — `Welcome`, a pairing's verdict or
+ *  `Pending` — before the host is taken not to answer: a native client's connect budget. */
+const DIAL_BUDGET_MS = 15_000;
 
 /** How long a request for access waits. The host gives up at 180 s and says so; this is the
  *  backstop for a host that never answers. */
 const KNOCK_BUDGET_MS = 185_000;
+
+/** One read of the plane over its own certificate, and how many a pairing makes. The dial just
+ *  reached this plane, so a slower read is one the path drops; three fit inside the ten seconds
+ *  the host gives the dial to speak. */
+const PLANE_READ_MS = 2_500;
+const PLANE_READS = 3;
 
 /** One stats-overlay line. `role` is how to paint it: headline, breakdown, aside or warning. */
 export interface HudLine {
@@ -130,7 +148,8 @@ export type EngineState =
   | { kind: "blocked"; origin: string; acceptUrl: string }
   | { kind: "unreachable"; origin: string }
   /** Reachable and paired before, but the attestation does not chain to the fingerprint that
-   *  pairing stored: this is not the host that was paired with. */
+   *  pairing stored: this is not the host that was paired with. Before a PIN or a request for
+   *  access goes out: the plane's own copy of the host's identity doesn't prove the plane. */
   | { kind: "untrusted"; origin: string; reason: string }
   | { kind: "connecting"; origin: string }
   /** The control stream is open and this browser has no pairing with the host. */
@@ -293,6 +312,9 @@ export class Engine {
   private seatPlane: { port: number; certHash: string } | null = null;
   /** The certificate hash the device credential is bound to, which is the plane it dials. */
   private boundHash: string | null = null;
+  /** What a PIN or an approval pins: the identity the holder of `hash` serves, read before either
+   *  goes out. */
+  private proven: { hash: string; pin: pf.KnownHost } | null = null;
   /** The management API over the plane, for a target that `fetch` cannot reach. Opened once the
    *  plane is known and checked; closed with the connection. */
   private tunnel: TunnelFetch | null = null;
@@ -304,7 +326,9 @@ export class Engine {
   private host: Host | null = null;
   private pairing = false;
   private settled = false;
-  private offeredSince = 0;
+  /** When the dial under way gives up on a host that has not answered, on `performance.now()`;
+   *  `0` with none. */
+  private dialBy = 0;
   private lastFrames = 0;
   private lastSecond = 0;
   /** What the input pipe was last told the stream measures; a reconfigure moves it. */
@@ -389,10 +413,10 @@ export class Engine {
     mod.__pfOnDeviceFailed = () => this.onDeviceFailed();
     mod.__pfOnCtlReady = () => this.onControlStream();
     mod.__pfOnClosed = (code, reason) => this.onClosed(code, reason);
-    mod.__pfOnRefused = (code, reason) => this.onClosed(code, reason);
+    mod.__pfOnRefused = (code, said) => this.onClosed(code, hostSaid(said));
     mod.__pfOnRedirect = (port, certHash) => this.onRedirect(port, certHash);
     mod.__pfOnLaunchNotice = (verdict) => {
-      this.launchNotice = { text: launchNotice(verdict), at: performance.now() };
+      this.launchNotice = { text: hostSaid(verdict), at: performance.now() };
     };
     mod.__pfOnRumble = (pad, low, high, lt, rt, ms) => playRumble(navigator.getGamepads(), pad, low, high, lt, rt, ms);
     mod.__pfOnCursorShape = (serial, w, h, hx, hy, rgba) => this.cursor.shape(serial, w, h, hx, hy, rgba);
@@ -557,12 +581,13 @@ export class Engine {
   }
 
   /**
-   * Pair with the PIN the host is showing. Ends in `paired` or `pair-refused`.
+   * Pair with the PIN the host is showing. Ends in `paired` or `pair-refused`, or `untrusted`
+   * when the identity `prove` reads before the PIN goes out doesn't hold.
    *
-   * From `needs-pairing` the control stream is open and the request goes now. From `forgotten`
-   * or `pair-refused` the host has already closed the connection — it does after any ceremony,
-   * and after refusing a credential — so the PIN is held, the stale pairing forgotten, and the
-   * request goes the moment a fresh control stream opens.
+   * The PIN is held and a fresh connection dialled: from `forgotten` or `pair-refused` the host
+   * has already closed the last one, as it does after any ceremony and after refusing a
+   * credential, and the stale pairing is forgotten. The request goes once that dial's control
+   * stream is open and `prove` has read the host's identity.
    */
   pair(pin: string): void {
     const origin = this.origin;
@@ -580,7 +605,6 @@ export class Engine {
         // What is stored names a pairing the host no longer honours; keeping it would route the
         // reconnect back through the credential the host just refused.
         pf.hosts.unpair(origin);
-        this.mod._pf_wt_close?.();
         void this.connect(this.target ?? origin, { expectFingerprint: this.expect });
         return;
       }
@@ -592,11 +616,13 @@ export class Engine {
   /**
    * Ask for access without a PIN: someone approves this browser in the host's console. Valid
    * where `pair` is, and the same reconnect applies, checked against the host this connect
-   * verified: a request proves only this device, never the host. Approval streams `opts` on
-   * this connection; a denial or a request nobody answers ends in `pair-refused` with the host's
-   * reason. An approval whose stream the host can't place ends in `paired`: the device is in, and
-   * the next connect picks the profile and readies its seat first. The request offers every codec
-   * this browser decodes, as `startStream` does, since its `Hello` is the stream's.
+   * verified: a request proves only this device, never the host. It goes once `prove` has read
+   * the identity an approval pins, as a PIN does. Approval streams `opts` on this connection; a
+   * denial or a request nobody answers ends in `pair-refused` with the host's reason. An approval
+   * whose stream the host can't place ends in `paired`: the device is in, and the next connect
+   * picks the profile and readies its seat first. One the host then turns away (busy, a setup
+   * that failed) ends in `error` with its sentence, the host pinned. The request offers every
+   * codec this browser decodes, as `startStream` does, since its `Hello` is the stream's.
    */
   requestAccess(opts: StreamOptions): void {
     const origin = this.origin;
@@ -613,7 +639,6 @@ export class Engine {
     }
     const known = pf.hosts.fingerprint(origin) ?? this.expect;
     pf.hosts.unpair(origin);
-    this.mod._pf_wt_close?.();
     void this.connect(this.target ?? origin, { expectFingerprint: known });
   }
 
@@ -725,9 +750,10 @@ export class Engine {
     if (this.restart(true)) this.sdrNotice = true;
   }
 
-  /** The browser decodes the stream's codec under no acceleration. Another codec on offer takes
-   *  over, once per codec per stream the player starts. With none left the stream ends, and the
-   *  title keeps running on the host, as on a Leave. */
+  /** The browser cannot show `codec`, one `CODEC_*` bit, or any codec when every bit is set (no
+   *  plane can be made). Another codec on offer takes over, once per codec per stream the player
+   *  starts. With none left the stream ends, naming the codec, and the title keeps running on the
+   *  host, as on a Leave. */
   private undecodable(codec: number): void {
     const origin = this.origin;
     if (!origin || (this.state.kind !== "streaming" && this.state.kind !== "starting")) return;
@@ -737,13 +763,13 @@ export class Engine {
       this.fellBackFrom = codec;
       return;
     }
+    const one = CODEC_NAME[codec];
+    const message = one
+      ? words.ended_no_codec({ codec: one })
+      : words.ended_decode_failed({ codec: CODEC_NAME[this.video?.snapshot().codec ?? 0] ?? "" });
     this.stopSession();
     // `error` before the close, so the close it answers with finds nothing left to report.
-    this.set({
-      kind: "error",
-      origin,
-      message: "this browser can't decode the host's video. Try another browser, or turn on hardware acceleration in this one",
-    });
+    this.set({ kind: "error", origin, message });
     this.mod._pf_wt_close?.();
   }
 
@@ -784,11 +810,11 @@ export class Engine {
     if (!origin || !opts || (kind !== "starting" && kind !== "awaiting-approval")) return;
     if (this.seatPlane || certHash.length !== 64) {
       this.stopSession();
-      return this.set({ kind: "error", origin, message: "the host sent this stream elsewhere twice" });
+      return this.set({ kind: "error", origin, message: words.browser_reply_unreadable() });
     }
     if (kind === "awaiting-approval") {
       this.knockSince = 0;
-      void this.pinApproved(origin);
+      this.pinApproved(origin);
       this.set({ kind: "starting", origin });
     }
     // The door closes this connection next; closing it first keeps that close from ending the
@@ -847,12 +873,18 @@ export class Engine {
 
   /**
    * Change what can change without a new engine. The pointer mode and the deadzone reach the
-   * live input pipe at once; the video backend and whether audio plays are read when the next
-   * session starts, because both own a pipeline that cannot be swapped under a running decoder.
+   * live input pipe at once. Input turned off lets go of the host and detaches; the frame loop
+   * attaches it again once it is back on. The video backend and whether audio plays are read when
+   * the next session starts, because both own a pipeline that cannot be swapped under a running
+   * decoder.
    */
   configure(next: Partial<TunableOptions>): void {
     const was = this.tunable;
     this.tunable = { ...was, ...next };
+    if (!this.tunable.captureInput && this.input) {
+      this.input.detach();
+      this.input = null;
+    }
     this.input?.tune({
       pointer: this.tunable.pointer,
       deadzone: this.tunable.deadzone,
@@ -982,7 +1014,7 @@ export class Engine {
    * reconnect goes with it.
    */
   disconnect(quit = false): void {
-    this.stopSession();
+    // Closed here for the code: `reset` closes with 0.
     this.mod._pf_wt_close?.(quit ? CLOSE.QUIT : 0);
     this.pendingPin = null;
     this.pendingKnock = null;
@@ -1104,21 +1136,23 @@ export class Engine {
   }
 
   // --- internals -----------------------------------------------------------------------
+  /** The last connection goes whole: its session and pipes, then its carrier, closed with 0 so a
+   *  title keeps running. A closed carrier says nothing more, so nothing of it reaches the next
+   *  connect. */
   private reset(): void {
-    // Drop the wasm session too, or a second connect keeps the old phase and streams a
-    // torn-down decoder (black until reload).
-    this.mod._pf_session_reset?.();
+    this.stopSession();
+    this.mod._pf_wt_close?.();
     this.origin = null;
     this.plane = null;
     this.seatPlane = null;
     this.boundHash = null;
+    this.proven = null;
     this.laterKeys = undefined;
     this.tunnel?.close();
     this.tunnel = null;
     this.host = null;
     this.pairing = false;
     this.settled = false;
-    this.offeredSince = 0;
     this.knockSince = 0;
     this.pendingStream = null;
     clearTimeout(this.silence);
@@ -1144,18 +1178,19 @@ export class Engine {
     this.checkHost(origin, fingerprint, device);
   }
 
-  /** A request for access was approved: the host is pinned as a PIN pairing pins it, from its
-   *  attested identity. */
-  private async pinApproved(origin: string): Promise<void> {
-    const pin = this.plane ? await this.pairedPin(this.plane) : null;
+  /** A request for access was approved: the host is pinned as a PIN pairing pins it. */
+  private pinApproved(origin: string): void {
+    const pin = this.provenPin();
     if (pin) pf.hosts.remember(origin, pin);
   }
 
-  /** What pairing stores: the host's pin, and which device key the host now knows. */
-  private async pairedPin(plane: pf.Plane): Promise<pf.KnownHost | null> {
-    const pin = await pf.pairedPin(plane);
+  /** What pairing stores: `proven`'s pin when it was read over the plane the credential is bound
+   *  to, and which device key the host now knows. `null` otherwise, and nothing is pinned. */
+  private provenPin(): pf.KnownHost | null {
+    const p = this.proven;
+    if (!p || p.hash !== this.boundHash) return null;
     const v2 = this.mod.__pfKeySlot === "device-v2";
-    return pin && { ...pin, deviceKey: v2 ? "v2" : undefined, deviceName: undefined };
+    return { ...p.pin, deviceKey: v2 ? "v2" : undefined, deviceName: undefined };
   }
 
   /** The device key could not be loaded or made, so nothing can sign for this browser. An older
@@ -1171,7 +1206,8 @@ export class Engine {
   }
 
   /** Open the plane. Only after `onDeviceReady`: the wasm side must already hold the key's SPKI.
-   *  A paired host whose pass this page lacks gets one renewal first, which the bridge shows. */
+   *  A paired host whose pass this page lacks gets one renewal first, which the bridge shows. The
+   *  host's answer is due within `DIAL_BUDGET_MS` of the carrier's dial, the bridge's included. */
   private dial(renewed = false): void {
     const origin = this.origin;
     if (!origin || !this.plane) return;
@@ -1196,6 +1232,7 @@ export class Engine {
     const wt =
       this.planeHost !== "" &&
       (pin === "wt" || (!pin && "WebTransport" in globalThis && carrierHint.get(origin) !== "ws"));
+    this.dialBy = performance.now() + DIAL_BUDGET_MS;
     this.openCarrier(wt ? "wt" : "ws", port, hash);
   }
 
@@ -1211,8 +1248,6 @@ export class Engine {
     // pairing ceremony, before the host's own close lands — must not inherit its control stream.
     this.mod._pf_wt_close?.();
     clearTimeout(this.silence);
-    // Each dial has its own grace: the last one's clock would read this one as forgotten.
-    this.offeredSince = 0;
     const bridge = typeof this.target === "object" ? this.target?.bridge : undefined;
     const fallback = kind === "wt" && bridge && this.opts.carrier !== "wt" ? () => this.openCarrier("ws", port, hash) : null;
     this.fallback = fallback;
@@ -1235,7 +1270,8 @@ export class Engine {
     if (!carrier || !opening) {
       if (fallback) return fallback();
       carrierHint.delete(origin);
-      const said = kind === "ws" ? words.browser_bridge_unopened() : words.browser_wt_refused();
+      // No carrier at all is a browser without WebTransport and a target without the bridge.
+      const said = carrier && kind === "ws" ? words.browser_bridge_unopened() : words.browser_wt_refused();
       return this.set({ kind: "error", origin, message: said });
     }
     if (fallback) this.silence = setTimeout(() => this.mod.__pfCarrier === carrier && fallback(), WT_SILENCE_MS);
@@ -1249,7 +1285,8 @@ export class Engine {
     );
   }
 
-  /** The control stream is open: say at once what this dial was for. */
+  /** The control stream is open: say what this dial was for. A request for access or a PIN goes
+   *  once `prove` has read the identity it pins, and only on the dial that read was for. */
   private onControlStream(): void {
     const origin = this.origin;
     if (!origin) return;
@@ -1257,18 +1294,55 @@ export class Engine {
     this.pendingStream = null;
     if (stream) return this.hello(stream);
     const knock = this.pendingKnock;
-    this.pendingKnock = null;
-    if (knock) {
-      this.streamed = knock;
-      this.knockSince = performance.now();
-      this.set(this.awaiting(origin));
-      return this.hello(knock);
-    }
     const pin = this.pendingPin;
+    this.pendingKnock = null;
     this.pendingPin = null;
-    if (pin) return this.sendPairRequest(pin);
     // A dial with nothing to say would be closed by the host within ten seconds anyway.
-    this.mod._pf_wt_close?.();
+    if (!knock && !pin) return this.mod._pf_wt_close?.();
+    const [epoch, carrier, kind, hash] = [this.epoch, this.mod.__pfCarrier, this.state.kind, this.boundHash ?? ""];
+    const stale = () => this.epoch !== epoch || this.mod.__pfCarrier !== carrier || this.state.kind !== kind;
+    // Nothing went out, so the host keeps nothing: the dial ends here.
+    const end = (state: EngineState) => {
+      this.stopSession();
+      this.set(state);
+      this.mod._pf_wt_close?.();
+    };
+    void this.prove(hash).then(
+      (proven) => {
+        if (stale()) return;
+        if (!proven) return end({ kind: "pair-refused", origin, reason: words.pair_failed() });
+        this.proven = { hash, pin: proven };
+        if (knock) {
+          this.streamed = knock;
+          this.knockSince = performance.now();
+          this.set(this.awaiting(origin));
+          return this.hello(knock);
+        }
+        if (pin) this.sendPairRequest(pin);
+      },
+      (e: unknown) => {
+        if (!stale()) end({ kind: "untrusted", origin, reason: message(e) });
+      },
+    );
+  }
+
+  /**
+   * The identity a PIN or a request for access pins, read before either goes out. Over
+   * WebTransport it is the plane's own copy, through `/mgmt` on the plane `hash` names, read up to
+   * `PLANE_READS` times; over the bridge, the page server's copy, which that server bound to the
+   * plane. `null` when no copy arrived, or when the copy names another hash: only the holder of
+   * `hash` answers over it, so that is a plane rotated meanwhile. Throws when the identity doesn't
+   * sign the hash.
+   */
+  private async prove(hash: string): Promise<pf.KnownHost | null> {
+    const plane = this.plane;
+    if (!plane) return null;
+    const url = `https://${this.planeHost}:${plane.port}/mgmt`;
+    let copy = this.carrierKind === "ws" ? plane : null;
+    for (let i = 0; !copy && i < PLANE_READS; i++) copy = await readPlane(url, hash);
+    if (!copy) return null;
+    if (copy.cert_hash_sha256?.toLowerCase() !== hash.toLowerCase()) return null;
+    return pf.pairedPin(copy);
   }
 
   /**
@@ -1318,17 +1392,19 @@ export class Engine {
   /**
    * The host is closing, or has. Reaches here twice for one close — `Refused` on the control
    * plane first, then the transport's own close — and the first one settles the state: the
-   * second finds it already in a terminal kind and leaves it. The host closes after every pairing
-   * ceremony (nothing to say), refuses with a reason (say it), or drops a live session (say
-   * that). A dial that never opened names the port to check, or the page's server for the
-   * bridge. A close in `idle` is this engine's own `disconnect`.
+   * second finds it already in a terminal kind and leaves it. A pairing ends in its ceremony's
+   * verdict, else refused. A request for access ends refused unless the host said `Pending`
+   * first. A stream ends in the host's sentence, else as lost or closed. A dial that never opened
+   * names the port to check, or the page's server for the bridge. A close in `idle` is this
+   * engine's own `disconnect`.
    */
   private onClosed(code: number, reason: string): void {
     const origin = this.origin;
     if (!origin || this.state.kind === "idle") return;
     // The bridge failed here: the next dial tries WebTransport first again.
     if (code < 0 && this.carrierKind === "ws") carrierHint.delete(origin);
-    const said = reason.trim();
+    // The host's sentence, else the page's own for a pairing refusal it sent by code alone.
+    const said = reason.trim() || PAIR_REFUSED[code]?.() || "";
     if (code === NEVER_OPENED) {
       if (this.fallback) return this.fallback();
       this.stopSession();
@@ -1342,32 +1418,37 @@ export class Engine {
       });
     }
     switch (this.state.kind) {
-      case "awaiting-approval":
+      case "awaiting-approval": {
         this.knockSince = 0;
-        if (PLACEMENT_REFUSED.has(code)) {
-          // Paired now, so the transport's own close that follows finds nothing to report.
-          void this.pinApproved(origin);
-          this.stopSession();
-          return this.set({ kind: "paired", origin });
-        }
-        // Denied, unanswered, or replaced by a newer request: the host's sentence says which.
+        // A knock sends `Pending` before any verdict, and a placement refusal comes only after
+        // admission: either marks a host that admitted this device. A device the host already
+        // knows gets no `Pending`. Read before `stopSession` resets the count.
+        const pending = (this.mod._pf_session_pending?.() ?? 0) > 0;
+        const admitted = code > 0 && !PAIR_REFUSED[code] && (pending || PLACEMENT_REFUSED.has(code));
         this.stopSession();
-        return this.set({ kind: "pair-refused", origin, ...(said ? { reason: said } : {}) });
+        // Denied, unanswered, replaced by a newer request, or lost: the host's sentence says which.
+        if (!admitted) return this.set({ kind: "pair-refused", origin, reason: said || ended(code) });
+        this.pinApproved(origin);
+        // Paired now, so the transport's own close that follows finds nothing to report.
+        if (PLACEMENT_REFUSED.has(code)) return this.set({ kind: "paired", origin });
+        // Admitted, then turned away (busy, a setup that failed): the stream's own refusal.
+        break;
+      }
       // No connection is open here: a close is the one `cancelRequest` or `leave` just made.
       case "needs-pairing":
       case "ready":
         return;
       case "pairing":
-        // The ceremony's own verdict (`PairResult`) is authoritative; a close with a reason and
-        // no verdict is the host refusing before the ceremony began.
-        if (!this.settled && said) {
-          this.settled = true;
-          this.pairing = false;
-          this.set({ kind: "pair-refused", origin, reason: said });
-        }
-        return;
+        // The ceremony's verdict wins, even one the frame loop has not read yet. Any other close
+        // ends the pairing: a gate's refusal in its sentence, the rest as a pairing not finished.
+        this.pumpCredential();
+        if (this.settled) return;
+        this.settled = true;
+        this.pairing = false;
+        return this.set({ kind: "pair-refused", origin, reason: PAIR_REFUSED[code] ? said : words.pair_failed() });
       case "paired":
       case "pair-refused":
+      case "untrusted":
       case "forgotten":
       case "profile-locked":
       case "error":
@@ -1385,20 +1466,23 @@ export class Engine {
       this.set({ kind: "forgotten", origin });
       return;
     }
+    // The code goes to the log a player sends, never to the screen.
+    if (!said) console.warn("punktfunk: session closed", code);
     const message =
       code === CLOSE.HOST_POWER
         ? words.reject_host_power()
         : code === CLOSE.ACCESS_EXPIRED
           ? words.reject_access_expired()
-          : said || (code < 0 ? "the connection was lost" : `the host closed the session (code ${code})`);
+          : said || ended(code);
     this.stopSession();
     this.set({ kind: "error", origin, message });
   }
 
-  /** The session's pipes and its wasm state, torn down together. Idempotent. The wasm session
-   *  goes too: a refusal leaves it `Offered`, which would read as a forgotten pairing later. The
-   *  keyboard lock goes as well, so a page left fullscreen gives system keys back. */
+  /** The session's pipes, its wasm state and its dial's budget, torn down together. Idempotent.
+   *  The wasm session goes too, so the next dial starts from `Hello`, and the keyboard lock, so a
+   *  page left fullscreen gives system keys back. */
   private stopSession(): void {
+    this.dialBy = 0;
     this.mod._pf_session_reset?.();
     keyboardLock()?.unlock?.();
     this.mic?.stop();
@@ -1433,13 +1517,11 @@ export class Engine {
     const phase = this.mod._pf_cred_phase();
     if (phase === CRED.PAIRED) {
       this.settled = true;
-      // The fingerprint stored is the long-lived identity's, not the plane's throwaway
-      // certificate, which is replaced every twelve days.
-      void this.pairedPin(this.plane).then((pin) => {
-        // Kept even if the page has moved on: the host has stored this device by now.
-        if (pin) pf.hosts.remember(origin, pin);
-        if (this.origin === origin) this.set({ kind: "paired", origin });
-      });
+      // The long-lived identity `prove` read over the plane the ceremony bound, not the plane's
+      // throwaway certificate, which is replaced every twelve days.
+      const pin = this.provenPin();
+      if (pin) pf.hosts.remember(origin, pin);
+      this.set(pin ? { kind: "paired", origin } : { kind: "pair-refused", origin, reason: words.pair_failed() });
     } else if (phase === CRED.FAILED) {
       this.settled = true;
       this.pairing = false;
@@ -1451,9 +1533,20 @@ export class Engine {
     const origin = this.origin;
     if (!origin) return;
     const phase = this.mod._pf_session_phase();
-
-    // Offered and going nowhere means the host did not accept the credential — most often
-    // because it has since unpaired this browser. It just closes, so nothing else says so.
+    // `Pending`: the host admitted this device and holds the dial, for an approval or while a
+    // profile's desktop starts. The dial is the host's to end from here.
+    const pending = phase === SESSION.OFFERED && (this.mod._pf_session_pending?.() ?? 0) > 0;
+    if (pending) this.dialBy = 0;
+    // A dial the host leaves unanswered ends as a native client's connect does, closed with QUIT
+    // so the host drops whatever it began. A pairing with its verdict waits on nothing.
+    const kind = this.state.kind;
+    const dialling = kind === "connecting" || kind === "starting" || kind === "awaiting-approval" || (kind === "pairing" && !this.settled);
+    if (dialling && this.dialBy && phase !== SESSION.LIVE && performance.now() > this.dialBy) {
+      this.stopSession();
+      this.mod._pf_wt_close?.(CLOSE.QUIT);
+      return this.set({ kind: "unreachable", origin });
+    }
+    // A request for access the host holds past its own limit and never answers.
     if (phase === SESSION.OFFERED && this.knockSince) {
       if (performance.now() - this.knockSince > KNOCK_BUDGET_MS) {
         this.knockSince = 0;
@@ -1463,19 +1556,9 @@ export class Engine {
       }
       return;
     }
-    // `Pending`: the host admitted this device and holds the dial, so nothing was forgotten.
-    if (phase === SESSION.OFFERED && !this.pairing && (this.mod._pf_session_pending?.() ?? 0) > 0) {
-      this.offeredSince = 0;
+    if (pending && !this.pairing) {
       if (this.unlocking && this.state.kind === "starting" && !this.state.opening) {
         this.set({ kind: "starting", origin, opening: true });
-      }
-      return;
-    }
-    if (phase === SESSION.OFFERED && !this.pairing) {
-      this.offeredSince ||= performance.now();
-      if (performance.now() - this.offeredSince > OFFERED_GRACE_MS) {
-        this.offeredSince = 0;
-        this.set({ kind: "forgotten", origin });
       }
       return;
     }
@@ -1487,7 +1570,7 @@ export class Engine {
       return;
     }
     if (phase !== SESSION.LIVE) return;
-    this.offeredSince = 0;
+    this.dialBy = 0;
     // A session went live on a plane the pending keys proved: from here on only they vouch.
     if (this.laterKeys && pf.hosts.pin(origin)?.next) {
       pf.hosts.remember(origin, { keys: this.laterKeys, next: undefined });
@@ -1495,7 +1578,7 @@ export class Engine {
     this.laterKeys = undefined;
     if (this.knockSince) {
       this.knockSince = 0;
-      void this.pinApproved(origin);
+      this.pinApproved(origin);
     }
     const v = this.video?.snapshot();
 
@@ -1656,6 +1739,26 @@ function withStr<T>(mod: PunktfunkModule, strings: string[], f: (...args: number
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** `GET /api/v1/webtransport` through the plane's `/mgmt` at `url`, pinned to `hash`, on a session
+ *  of its own. `null` when no whole reply came within `PLANE_READ_MS`, the body included. */
+async function readPlane(url: string, hash: string): Promise<pf.Plane | null> {
+  const tunnel = tunnelFetch(url, hash);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((done) => (timer = setTimeout(() => done(null), PLANE_READ_MS)));
+  const read = tunnel("/api/v1/webtransport")
+    .then((r) => (r.ok ? (r.json() as Promise<pf.Plane>) : null))
+    .catch(() => null);
+  try {
+    return await Promise.race([read, late]);
+  } finally {
+    clearTimeout(timer);
+    tunnel.close();
+  }
+}
+
+/** A connection that ended with no words: lost on the way, or closed by the host. */
+const ended = (code: number): string => (code < 0 ? words.ended_lost() : words.ended_closed());
 
 /** The Keyboard Lock API, where the browser has it (Chromium). */
 const keyboardLock = (): { lock?: () => Promise<void>; unlock?: () => void } | undefined =>

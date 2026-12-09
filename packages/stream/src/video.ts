@@ -169,6 +169,13 @@ const ACCELERATIONS: HardwareAcceleration[] = ["prefer-hardware", "no-preference
  *  browser's own pick, which it does not reveal. */
 const DECODER_KIND: Record<HardwareAcceleration, number> = { "prefer-hardware": 1, "no-preference": 0, "prefer-software": 2 };
 
+/** The least time between two decoder rebuilds, and between two tries at a plane. */
+const REBUILD_GAP_MS = 500;
+
+/** Retries of a plane that could not be made, spaced `REBUILD_GAP_MS`: about 4 s for a GPU to come
+ *  back before the stream ends. */
+const PLANE_RETRIES = 8;
+
 /** The backend each canvas was given a plane on. A canvas keeps that kind of context for life. */
 const held = new WeakMap<HTMLCanvasElement, "webgpu" | "webgl2">();
 
@@ -246,6 +253,12 @@ export class VideoPipe {
   private stuck = false;
   private rebuilding = false;
   private lastRebuildMs = -Infinity;
+  /** A plane is being made: a second `configure` stores its numbers and leaves it to that call. */
+  private planing = false;
+  /** The GPU went away while `planing`: the plane being made is on a dead device. */
+  private lostWhilePlaning = false;
+  /** Planes that failed in a row since one last worked. */
+  private planeRetries = 0;
   /** When `pending` left the decoder, for the overlay's display stage. */
   private pendingDecodedMs = 0;
   private stats: VideoStats = {
@@ -267,8 +280,9 @@ export class VideoPipe {
     private readonly prefer: "auto" | "webgl2" | "webgpu" = "auto",
     /** The browser converted an HDR frame itself: this stream cannot be shown right. */
     private readonly onHdrRefused?: () => void,
-    /** The browser decodes this stream's codec (`CODEC_*`) under no acceleration. */
-    private readonly onUndecodable?: (codec: number) => void,
+    /** The `CODEC_*` bits this browser cannot show: the stream's codec when no decoder takes it,
+     *  every codec when no plane can be made. */
+    private readonly onUndecodable?: (codecs: number) => void,
   ) {}
 
   /** Install the callbacks the glue calls. Idempotent, so a reconnect can call it again. */
@@ -284,27 +298,43 @@ export class VideoPipe {
     this.mod.__pfOnAccessUnit = (data, ptsUs, key, flags) => this.submit(data, ptsUs, key, flags);
   }
 
+  /**
+   * Make the plane if there is none, then a decoder for the stream as `stats` and the `Welcome`
+   * fields now describe it. A call while a plane is being made only stores its numbers: the call
+   * making the plane builds for them. A plane that cannot be made is counted and tried again.
+   */
   private async configure(codec: number, width: number, height: number): Promise<void> {
     this.stats.codec = codec;
     this.stats.width = width;
     this.stats.height = height;
+    if (this.planing) return;
     if (!this.plane) {
+      this.planing = true;
+      this.lostWhilePlaning = false;
       let made: Awaited<ReturnType<typeof createPlane>>;
       try {
         made = await createPlane(this.canvas, this.prefer, () => this.replane());
       } catch (e) {
-        // No plane this canvas can hold: the picture stays black, and the overlay counts it.
         this.stats.errors++;
         console.error("punktfunk: video plane", e);
+        void this.retryPlane();
         return;
+      } finally {
+        this.planing = false;
       }
       // Closed while the plane was made: it would outlive the pipe.
       if (this.closed) return made.plane.destroy();
+      if (this.lostWhilePlaning) {
+        made.plane.destroy();
+        this.stats.errors++;
+        return void this.retryPlane();
+      }
       this.plane = made.plane;
       this.backend = made.backend;
       this.stats.backend = made.backend;
+      this.planeRetries = 0;
     }
-    this.plane.configure(width, height);
+    this.plane.configure(this.stats.width, this.stats.height);
     this.plane.setDynamicRange(this.hdr ? "high" : "standard");
 
     this.closeDecoder();
@@ -331,9 +361,21 @@ export class VideoPipe {
   /** The plane's GPU state is gone: a new plane for the last `Welcome`, and a new decoder, which
    *  waits for a key frame. */
   private replane(): void {
-    if (this.closed || !this.plane) return;
+    if (this.closed) return;
+    // A device lost while its plane is being made: that plane is dropped once it arrives.
+    if (!this.plane) return void (this.lostWhilePlaning ||= this.planing);
     this.plane.destroy();
     this.plane = null;
+    void this.configure(this.stats.codec, this.stats.width, this.stats.height);
+  }
+
+  /** Another try at the plane after a gap. A GPU that is still gone after `PLANE_RETRIES` tries
+   *  ends the stream, as a codec nothing decodes does: the canvas cannot show a picture. */
+  private async retryPlane(): Promise<void> {
+    if (this.closed || this.plane) return;
+    if (++this.planeRetries > PLANE_RETRIES) return this.onUndecodable?.(CODEC_H264 | CODEC_HEVC | CODEC_AV1);
+    await new Promise((r) => setTimeout(r, REBUILD_GAP_MS));
+    if (this.closed || this.plane || this.planing) return;
     void this.configure(this.stats.codec, this.stats.width, this.stats.height);
   }
 
@@ -395,11 +437,11 @@ export class VideoPipe {
 
   // A decoder that errored is closed for good. Build a fresh one and resume on the next IDR; the
   // gate holds the last picture meanwhile. One that never produced a frame failed its
-  // acceleration, so the next starts past it in `ACCELERATIONS`. At most twice a second.
+  // acceleration, so the next starts past it in `ACCELERATIONS`. One rebuild per `REBUILD_GAP_MS`.
   private async rebuild(): Promise<void> {
     if (this.rebuilding || !this.plane) return;
     this.rebuilding = true;
-    const wait = this.lastRebuildMs + 500 - performance.now();
+    const wait = this.lastRebuildMs + REBUILD_GAP_MS - performance.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     const accel = await this.acceleration(ACCELERATIONS.indexOf(this.accel) + (this.stuck ? 0 : 1));
     this.rebuilding = false;

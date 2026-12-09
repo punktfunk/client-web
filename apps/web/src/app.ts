@@ -60,6 +60,7 @@ import {
 } from "@punktfunk/stream";
 import { type Configured, readConfig, type ServerConfig } from "./config.ts";
 import { m } from "./paraglide/messages.js";
+import { getLocale } from "./paraglide/runtime.js";
 import { apiText } from "./words.ts";
 import { ConsoleUi } from "./ui/console.ts";
 import { noop, WebShell } from "./ui/shell.tsx";
@@ -124,6 +125,8 @@ class App {
    *  is not connected, so the tab never opens blank on a shelf it has shown before. */
   private entries: LibraryEntry[] = [];
   private readonly art = new Map<string, string>();
+  /** The covers being read for this shelf, so a redraw does not read one twice. */
+  private readonly artReading = new Set<string>();
   /** Data URLs of the profile pictures read so far, by their path on the host. */
   private readonly pictures = new Map<string, string>();
   private libraryFor: string | null = null;
@@ -501,7 +504,7 @@ class App {
           head: s.skew
             ? m.browser_skew_title()
             : this.dropped
-              ? "The stream stopped"
+              ? m.ended_unexpected()
               : m.browser_error_title(),
           text: s.skew ? `${sentence(s.message)} ${m.browser_skew_hint()}` : sentence(s.message),
           retry: !s.skew,
@@ -936,19 +939,26 @@ class App {
     for (const entry of this.entries) this.readArt(host, w.origin, entry);
   }
 
-  /** Read `entry`'s cover for the shelf of `origin`, unless it is there already. */
+  /** Read `entry`'s cover for the shelf of `origin`, unless it is there or on its way. A cover
+   *  that arrives for another shelf, or twice, is released. */
   private readArt(host: Host, origin: string, entry: LibraryEntry): void {
     const art = entry.art?.portrait ?? entry.art?.header;
-    if (!art || this.art.has(entry.id)) return;
+    if (!art || this.art.has(entry.id) || this.artReading.has(entry.id)) return;
+    this.artReading.add(entry.id);
     void host
       .art(art)
       .then((url) => {
-        if (!url || this.libraryFor !== origin) return;
+        if (!url) return;
+        if (this.libraryFor !== origin || this.art.has(entry.id)) {
+          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+          return;
+        }
         this.art.set(entry.id, url);
         this.redrawLibrary();
       })
       // A cover that cannot load leaves its tile's placeholder.
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => this.artReading.delete(entry.id));
   }
 
   /** The pick the shelf of `origin` is read as: the one this browser keeps. The console applies
@@ -1094,11 +1104,13 @@ class App {
     return s.kind === "ready" && s.origin === this.currentShelf() ? s.host : null;
   }
 
-  /** Open the sheet and ask the host what this device may do to it. */
+  /** Open the sheet and ask the host what this device may do to it. With no host connected
+   *  there is nothing to ask, so the sheet stays shut. */
   private async openTools(on: boolean): Promise<void> {
+    const host = this.shelfHost();
+    if (on && !host) return;
     this.tools = on ? { actions: [], busy: true } : null;
     this.redrawLibrary();
-    const host = this.shelfHost();
     if (!on || !host) return;
     try {
       // `display.next` moves a live stream to another monitor: nothing to offer from the library.
@@ -1230,6 +1242,7 @@ class App {
       if (url.startsWith("blob:")) URL.revokeObjectURL(url);
     }
     this.art.clear();
+    this.artReading.clear();
   }
 
   // --- settings and the window ------------------------------------------------------------
@@ -1686,6 +1699,8 @@ declare const __PF_TRANSPORT_HOST__: string | undefined;
 
 // Before anything logs, so a log sent to a host has the whole visit in it.
 captureLog();
+// The messages follow the browser's language and nothing changes it later, so once is enough.
+document.documentElement.lang = getLocale();
 
 const uiCanvas = document.getElementById("pf-ui") as HTMLCanvasElement;
 const videoCanvas = document.getElementById("pf-video") as HTMLCanvasElement;
@@ -1724,7 +1739,7 @@ function menuHintText(s: Shortcuts): string | undefined {
   const pad = line(s.hint("ring", "pad"));
   const keys = line(s.hint("ring", "key"));
   if (!pad) return undefined;
-  if (packaged()) return m.browser_ring_menu_hint_tv({ remote: "Back", pad });
+  if (packaged()) return m.browser_ring_menu_hint_tv({ remote: m.common_back(), pad });
   return keys && m.browser_ring_menu_hint({ keys, pad });
 }
 

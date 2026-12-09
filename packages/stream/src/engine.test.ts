@@ -6,7 +6,8 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { useEnglish } from "./words.testing.ts";
+import { readFileSync } from "node:fs";
+import { english, useEnglish } from "./words.testing.ts";
 
 useEnglish();
 
@@ -17,12 +18,31 @@ globalThis.requestAnimationFrame = () => 0;
 const dialled: string[] = [];
 /** What the next WebTransport does: never answer, refuse to be made, or fail before it opens. */
 let transport: "silent" | "refuse" | "fail" = "silent";
+/** What the plane's `/mgmt` answers `GET /api/v1/webtransport` with; `null` refuses the session. */
+let mgmt: string | null = null;
 class FakeTransport {
-  ready = transport === "fail" ? Promise.reject(new Error("handshake failed")) : new Promise<never>(() => {});
+  ready: Promise<unknown>;
   closed = new Promise<never>(() => {});
+  private readonly reply: string | null;
   constructor(url: string) {
     if (transport === "refuse") throw new TypeError("refused");
     dialled.push(url);
+    this.reply = url.endsWith("/mgmt") ? mgmt : null;
+    this.ready = url.endsWith("/mgmt")
+      ? this.reply === null ? Promise.reject(new Error("no plane")) : Promise.resolve()
+      : transport === "fail" ? Promise.reject(new Error("handshake failed")) : new Promise<never>(() => {});
+  }
+  /** One `200` with `reply` as its body, framed as the host's tunnel frames it. */
+  async createBidirectionalStream() {
+    const enc = new TextEncoder();
+    const head = enc.encode(JSON.stringify({ s: 200, h: [["content-type", "application/json"]] }));
+    const body = enc.encode(this.reply ?? "");
+    const frame = new Uint8Array(4 + head.length + body.length);
+    new DataView(frame.buffer).setUint32(0, head.length);
+    frame.set(head, 4);
+    frame.set(body, 4 + head.length);
+    const readable = new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(frame), c.close()) });
+    return { readable, writable: new WritableStream<Uint8Array>() };
   }
   close() {}
 }
@@ -41,10 +61,26 @@ class FakeSocket {
 }
 Object.assign(globalThis, { WebTransport: FakeTransport, WebSocket: FakeSocket, location: { href: "https://page.example/" } });
 const flush = () => new Promise((r) => setImmediate(r));
+/** Turns of the event loop until `done`, for WebCrypto, which answers off the main thread. */
+const until = async (done: () => boolean) => {
+  for (let i = 0; i < 5000 && !done(); i++) await flush();
+};
 const { Engine } = await import("./engine.ts");
+const { hostFingerprint, hosts } = await import("./pf-connect.ts");
 
 const ORIGIN = "https://192.168.1.21:47990";
 const DENIED = 0x64;
+/** A 0.49 host's plane, as it publishes it, with the signatures a real host made. */
+const PLANE = {
+  port: 9778,
+  expires_at: 4102444800,
+  allow_pooling: false,
+  ...(JSON.parse(readFileSync(new URL("./plane-attestation-vectors.json", import.meta.url), "utf8")) as {
+    cert_hash_sha256: string;
+    host_cert_der: string;
+    browser_cert_der: string;
+  }),
+};
 
 /** An engine sitting in `kind` for `origin`, and the wasm exports it has called since. With
  *  `bridge`, the target offers the page server's WebSocket route. */
@@ -76,16 +112,17 @@ function engineIn(kind: "needs-pairing" | "ready", bridge?: string, origin = ORI
     origin,
     ...(bridge ? { target: { api: origin, plane: "192.168.1.21", bridge } } : {}),
     planeHost: "192.168.1.21",
-    plane: { port: 9778, cert_hash_sha256: "00".repeat(32) },
+    plane: PLANE,
     // What `connect` binds the credential to.
-    boundHash: "00".repeat(32),
+    boundHash: PLANE.cert_hash_sha256,
   });
   (engine as unknown as { set(s: unknown): void }).set({ kind, origin });
   return { engine, mod: base, calls };
 }
 
-const refuse = (mod: Record<string, unknown>, code: number, reason: string) =>
-  (mod.__pfOnRefused as (code: number, reason: string) => void)(code, reason);
+/** The host's `Refused`, as `rust/session.rs` hands it over: its English, and the message it names. */
+const refuse = (mod: Record<string, unknown>, code: number, english: string, id = "", params = {}) =>
+  (mod.__pfOnRefused as (code: number, said: string) => void)(code, JSON.stringify({ english, id, params }));
 const close = (mod: Record<string, unknown>, code: number) =>
   (mod.__pfOnClosed as (code: number, reason: string) => void)(code, "");
 
@@ -102,11 +139,112 @@ test("a denied request says why, and does not read as a forgotten pairing", () =
     origin: ORIGIN,
     reason: "the request was denied on the host",
   });
-  // The session stays `Offered` after a refusal unless reset, and five seconds of that reads as
-  // "this host forgot you" — the wrong sentence for a request someone said no to.
+  // The refused session goes, so the next dial starts from its own `Hello`.
   assert.ok(calls.includes("_pf_session_reset"));
   close(mod, DENIED);
   assert.equal(engine.current.kind, "pair-refused", "the transport's own close changes nothing");
+});
+
+test("a PIN the host refuses by its code alone ends the pairing in that code's sentence", () => {
+  const { engine, mod } = engineIn("needs-pairing");
+  engine.pair("1234");
+  assert.equal(engine.current.kind, "pairing");
+  // No sentence comes with the code: the host leaves the wording to the client.
+  refuse(mod, 0x60, "");
+  assert.deepEqual(engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("reject_not_armed") });
+  close(mod, 0x60);
+  assert.equal(engine.current.kind, "pair-refused", "the transport's own close changes nothing");
+});
+
+test("a pairing closed without a verdict ends, and does not stay on Pairing…", () => {
+  const { engine, mod } = engineIn("needs-pairing");
+  engine.pair("1234");
+  // The host words a failed ceremony as a stream that couldn't start, which a pairing is not.
+  refuse(mod, 0x68, "", "reject_setup_failed");
+  assert.deepEqual(engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
+
+  const lost = engineIn("needs-pairing");
+  lost.engine.pair("1234");
+  close(lost.mod, -1);
+  assert.deepEqual(lost.engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
+});
+
+test("a verdict waiting in wasm wins over the close", async (t: TestContext) => {
+  mgmt = JSON.stringify(PLANE);
+  t.after(() => (mgmt = null));
+  const { engine, mod, calls } = engineIn("needs-pairing");
+  engine.pair("1234");
+  (mod.__pfOnCtlReady as () => void)();
+  await until(() => calls.includes("_pf_pair_begin"));
+  // The tab is hidden, so no frame has read the host's `PairResult` before the host closes.
+  mod._pf_cred_phase = () => 4;
+  close(mod, 0);
+  await flush();
+  assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN });
+});
+
+test("a PIN goes out only once the plane's own copy is read, and pairing pins that copy", async (t: TestContext) => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) };
+  Object.assign(globalThis, { localStorage: storage });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "localStorage");
+    mgmt = null;
+  });
+  const pairing = async (copy: string | null) => {
+    mgmt = copy;
+    const { engine, mod, calls } = engineIn("needs-pairing");
+    // The plane as it reached the page, over nothing the ceremony proves: another key as identity.
+    Object.assign(engine, { plane: { ...PLANE, host_cert_der: PLANE.browser_cert_der } });
+    const first = dialled.length;
+    engine.pair("1234");
+    (mod.__pfOnCtlReady as () => void)();
+    await until(() => calls.includes("_pf_pair_begin") || engine.current.kind !== "pairing");
+    assert.ok(dialled.slice(first).includes("https://192.168.1.21:9778/mgmt"), "read over the plane");
+    return { engine, mod, calls };
+  };
+
+  const silent = await pairing(null);
+  assert.deepEqual(silent.engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
+  assert.ok(!silent.calls.includes("_pf_pair_begin"), "no PIN without the copy");
+
+  // Only the plane's holder answers over its hash: another hash is a plane rotated meanwhile.
+  const other = await pairing(JSON.stringify({ ...PLANE, cert_hash_sha256: "ab".repeat(32) }));
+  assert.deepEqual(other.engine.current, { kind: "pair-refused", origin: ORIGIN, reason: english("pair_failed") });
+  assert.ok(!other.calls.includes("_pf_pair_begin"));
+  assert.equal(hosts.fingerprint(ORIGIN), null, "nothing pinned");
+
+  const forged = await pairing(JSON.stringify({ ...PLANE, cert_hash_sig: btoa("not a signature") }));
+  assert.equal(forged.engine.current.kind, "untrusted", "an identity that doesn't sign the plane");
+  assert.ok(!forged.calls.includes("_pf_pair_begin"));
+  assert.equal(hosts.fingerprint(ORIGIN), null, "nothing pinned");
+
+  const real = await pairing(JSON.stringify(PLANE));
+  real.mod._pf_cred_phase = () => 4;
+  (real.engine as unknown as { pumpCredential(): void }).pumpCredential();
+  assert.deepEqual(real.engine.current, { kind: "paired", origin: ORIGIN });
+  assert.equal(hosts.fingerprint(ORIGIN), await hostFingerprint(PLANE), "the identity the plane serves");
+});
+
+test("a knock the host admits, then turns away as busy, pins the host", () => {
+  let pins = 0;
+  const knock = (pending: number) => {
+    const { engine, mod } = engineIn("needs-pairing");
+    Object.assign(engine, { pinApproved: async () => void pins++ });
+    mod._pf_session_pending = () => pending;
+    engine.requestAccess({ width: 1280, height: 720 });
+    return { engine, mod };
+  };
+  const admitted = knock(1);
+  refuse(admitted.mod, 0x42, "", "reject_busy");
+  assert.deepEqual(admitted.engine.current, { kind: "error", origin: ORIGIN, message: english("reject_busy") });
+  assert.equal(pins, 1);
+
+  // No `Pending` yet: the host admitted nothing, as when the request's signature fails.
+  const early = knock(0);
+  refuse(early.mod, 0x68, "", "reject_setup_failed");
+  assert.equal(early.engine.current.kind, "pair-refused");
+  assert.equal(pins, 1, "nothing pinned");
 });
 
 test("a cancelled request goes back to pairing, and its close is not an error", () => {
@@ -140,7 +278,11 @@ test("a door's redirect dials the seat's plane once, with the credential bound t
   assert.ok(dialled.includes("https://192.168.1.21:9784/pf2"), "then the seat's own port");
 
   redirect(9785, seat);
-  assert.equal(engine.current.kind, "error", "a second redirect ends the connect");
+  assert.deepEqual(
+    engine.current,
+    { kind: "error", origin: ORIGIN, message: english("browser_reply_unreadable") },
+    "a second redirect ends the connect",
+  );
 });
 
 test("a request for access offers every codec this browser decodes", () => {
@@ -152,10 +294,13 @@ test("a request for access offers every codec this browser decodes", () => {
   assert.deepEqual(offers, [0x07], "the knock's Hello is the stream's, not H.264 alone");
 });
 
-test("a request for access a door redirects streams on the seat", () => {
+test("a request for access a door redirects streams on the seat", async (t: TestContext) => {
+  mgmt = JSON.stringify(PLANE);
+  t.after(() => (mgmt = null));
   const { engine, mod, calls } = engineIn("needs-pairing");
   engine.requestAccess({ width: 1280, height: 720 });
   (mod.__pfOnCtlReady as () => void)();
+  await until(() => calls.includes("_pf_session_hello"));
   assert.equal(engine.current.kind, "awaiting-approval");
 
   const before = calls.length;
@@ -183,6 +328,37 @@ test("a connect left before its host answers says nothing afterwards", async () 
   }
 });
 
+test("a new connect ends the last one's session and closes its carrier", () => {
+  const { engine, calls } = engineIn("ready");
+  engine.startStream({ width: 1280, height: 720 });
+  let detached = 0;
+  Object.assign(engine, { input: { detach: () => detached++ } });
+  const fetched = globalThis.fetch;
+  globalThis.fetch = () => new Promise<Response>(() => {});
+  try {
+    const before = calls.length;
+    void engine.connect("https://192.168.1.32:47990");
+    const since = calls.slice(before);
+    assert.ok(since.includes("_pf_wt_close"), "the last carrier is closed");
+    assert.ok(since.includes("_pf_session_reset"));
+    assert.equal(detached, 1, "its input lets go of the host");
+  } finally {
+    engine.disconnect();
+    globalThis.fetch = fetched;
+  }
+});
+
+test("input turned off mid-stream lets go of the host", () => {
+  const { engine } = engineIn("ready");
+  let detached = 0;
+  Object.assign(engine, { input: { detach: () => detached++, tune() {} } });
+  engine.configure({ pointer: "capture", deadzone: 0.1 });
+  assert.equal(detached, 0, "other options leave input attached");
+  engine.configure({ captureInput: false });
+  assert.equal(detached, 1);
+  assert.equal((engine as unknown as { input: unknown }).input, null, "the frame loop builds a new pipe when it is back on");
+});
+
 test("a session the page can't read ends as a version mismatch, not a hang", () => {
   const { engine, mod, calls } = engineIn("ready");
   engine.startStream({ width: 1280, height: 720 });
@@ -193,6 +369,30 @@ test("a session the page can't read ends as a version mismatch, not a hang", () 
   assert.ok(calls.includes("_pf_session_reset") && calls.includes("_pf_wt_close"));
 });
 
+test("a refusal the host words by id alone reads in the page's words", () => {
+  const { engine, mod } = engineIn("ready");
+  engine.startStream({ width: 1280, height: 720 });
+  refuse(mod, 0x68, "", "reject_setup_failed");
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("reject_setup_failed") });
+});
+
+test("a close with no words names no code", () => {
+  for (const [code, said] of [[0x70, "ended_closed"], [-1, "ended_lost"]] as const) {
+    const { engine, mod } = engineIn("ready");
+    engine.startStream({ width: 1280, height: 720 });
+    close(mod, code);
+    assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english(said) }, `code ${code}`);
+  }
+});
+
+test("a browser without WebTransport and no bridge is told so", (t: TestContext) => {
+  t.after(() => Object.assign(globalThis, { WebTransport: FakeTransport }));
+  Reflect.deleteProperty(globalThis, "WebTransport");
+  const { engine } = engineIn("ready");
+  engine.startStream({ width: 1280, height: 720 });
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("browser_wt_refused") });
+});
+
 test("an approval whose seat isn't up ends paired, not refused", async () => {
   const { engine, mod } = engineIn("needs-pairing");
   engine.requestAccess({ width: 1280, height: 720 });
@@ -201,8 +401,16 @@ test("an approval whose seat isn't up ends paired, not refused", async () => {
   assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN }, "the transport's close changes nothing");
 });
 
-const HASH = "00".repeat(32);
-const BRIDGED = `ws wss://page.example/w/abc?port=9778&hash=${HASH}`;
+test("a known device's request refused at placement ends paired, with no Pending", async () => {
+  const { engine, mod } = engineIn("needs-pairing");
+  engine.requestAccess({ width: 1280, height: 720 });
+  mod._pf_session_pending = () => 0;
+  refuse(mod, 0x74, "that profile is locked");
+  close(mod, 0x74);
+  assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN });
+});
+
+const BRIDGED = `ws wss://page.example/w/abc?port=9778&hash=${PLANE.cert_hash_sha256}`;
 const dial = (engine: object) => (engine as { dial(): void }).dial();
 
 test("a WebTransport the browser refuses gives way to the bridge", (t: TestContext) => {
@@ -242,13 +450,16 @@ test("a silent WebTransport gives way after three seconds, and only with a bridg
 
 test("the bridge is remembered for the origin, and forgotten when it fails", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const { engine } = engineIn("needs-pairing", "w/abc", "https://page.example/h/hint");
+  const { engine, calls } = engineIn("needs-pairing", "w/abc", "https://page.example/h/hint");
+  const first = dialled.length;
   engine.pair("1234");
   t.mock.timers.tick(3000);
   sockets.at(-1)!.readyState = 1;
   sockets.at(-1)!.onopen!();
-  await flush();
-  assert.equal(engine.current.kind, "pairing", "the PIN went over the bridge");
+  // The page server's copy of the plane is the one pinned: nothing is read over `/mgmt`.
+  await until(() => calls.includes("_pf_pair_begin"));
+  assert.ok(calls.includes("_pf_pair_begin"), "the PIN went over the bridge");
+  assert.ok(!dialled.slice(first).some((u) => u.endsWith("/mgmt")));
 
   const before = dialled.length;
   dial(engine);
@@ -306,13 +517,23 @@ test("a codec this browser can't decode gives way to another on offer, once each
 
   // H.264 fails too: nothing is left, and HEVC is not offered again.
   undecodable(0x01);
-  assert.equal(engine.current.kind, "error");
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("ended_no_codec", { codec: "H.264" }) });
   assert.deepEqual(offers, [0x03, 0x01]);
 
   // A stream the player starts offers every codec again.
   (engine as unknown as { set(s: unknown): void }).set({ kind: "ready", origin: ORIGIN });
   engine.startStream({ width: 1280, height: 720 });
   assert.equal(offers.at(-1), 0x03);
+});
+
+test("a stream no plane can show ends naming its codec", () => {
+  const { engine } = engineIn("ready");
+  Object.assign(engine, { codecs: { mask: 0x03, tenBit: false } });
+  engine.startStream({ width: 1280, height: 720 });
+  const snapshot = () => ({ codec: 0x02, width: 0, height: 0, decoded: 0, dropped: 0, uploadMs: 0, backend: null });
+  Object.assign(engine, { video: { snapshot, close() {} } });
+  (engine as unknown as { undecodable(codec: number): void }).undecodable(0x07);
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("ended_decode_failed", { codec: "HEVC" }) });
 });
 
 test("only a 401 at sign-in reads as a forgotten pairing", async () => {
@@ -451,23 +672,37 @@ test("a profile-locked close asks for the unlock, and the prompt's dial starts f
   assert.deepEqual(engine.current, { kind: "ready", origin: ORIGIN, host });
 });
 
-test("a host that says Pending holds the dial: an unlock's is its desktop starting", () => {
-  const { engine, mod } = engineIn("ready");
-  Object.assign(engine, { host: {} });
-  let pending = 0;
-  Object.assign(mod, { _pf_session_phase: () => 1, _pf_session_pending: () => pending });
-  const tick = () => (engine as unknown as { updateSession(): void }).updateSession();
-  const longSilent = () => Object.assign(engine, { offeredSince: performance.now() - 10_000 });
-  engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "2468" } });
-  pending = 1;
-  longSilent();
-  tick();
-  assert.deepEqual(engine.current, { kind: "starting", origin: ORIGIN, opening: true });
-  // Without the host's word the same silence still reads as a pairing it forgot.
-  pending = 0;
-  longSilent();
-  tick();
-  assert.equal(engine.current.kind, "forgotten");
+test("a host that never answers a dial is unreachable; one that says Pending holds it", (t: TestContext) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const dialled = (pending: number) => {
+    const { engine, mod } = engineIn("ready");
+    Object.assign(engine, { host: {} });
+    const closes: (number | undefined)[] = [];
+    Object.assign(mod, {
+      _pf_session_phase: () => 1,
+      _pf_session_pending: () => pending,
+      _pf_wt_close: (code?: number) => closes.push(code),
+    });
+    engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "2468" } });
+    const tick = () => (engine as unknown as { updateSession(): void }).updateSession();
+    return { engine, closes, tick };
+  };
+
+  const silent = dialled(0);
+  now += 14_999;
+  silent.tick();
+  assert.deepEqual(silent.engine.current, { kind: "starting", origin: ORIGIN });
+  now += 2;
+  silent.tick();
+  assert.deepEqual(silent.engine.current, { kind: "unreachable", origin: ORIGIN }, "not a forgotten pairing");
+  assert.equal(silent.closes.at(-1), 0x51, "closed with QUIT, as a native connect that gives up");
+
+  // An unlock's `Pending` is the profile's desktop starting, however long that takes.
+  const held = dialled(1);
+  now += 60_000;
+  held.tick();
+  assert.deepEqual(held.engine.current, { kind: "starting", origin: ORIGIN, opening: true });
 });
 
 test("an approved request whose profile is locked ends paired, not refused", () => {
@@ -477,7 +712,9 @@ test("an approved request whose profile is locked ends paired, not refused", () 
   assert.deepEqual(engine.current, { kind: "paired", origin: ORIGIN });
 });
 
-test("the prompt's dial has its own grace, however long the typing took", () => {
+test("the prompt's dial has its own budget, however long the typing took", (t: TestContext) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
   const { engine, mod } = engineIn("ready");
   Object.assign(engine, { host: {} });
   Object.assign(mod, { _pf_session_phase: () => 1, _pf_session_pending: () => 0 });
@@ -485,9 +722,10 @@ test("the prompt's dial has its own grace, however long the typing took", () => 
   engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "1111" } });
   tick();
   refuse(mod, LOCKED, "That isn't this profile's PIN.");
-  // The refused dial's clock, ten seconds on: the player typed the PIN again.
-  Object.assign(engine, { offeredSince: performance.now() - 10_000 });
+  // Ten seconds of typing, then ten of waiting: past the refused dial's budget, not this one's.
+  now += 10_000;
   engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "2468" } });
+  now += 10_000;
   tick();
-  assert.equal(engine.current.kind, "starting", "not a forgotten pairing");
+  assert.equal(engine.current.kind, "starting");
 });

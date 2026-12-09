@@ -129,7 +129,7 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
   const tile = tileOf(host);
   const screen = host.screens && screenCard(host.screens);
   const line = screen ? `${state.text} · ${screen}` : state.text;
-  // An asleep host the page's server can wake wakes on a click; it streams once it answers.
+  // A click wakes an asleep host the page's server can wake; once it answers, the next click streams.
   const asleep = !!host.wake && host.reach === "unreachable";
   if (editing) {
     const commit = (value: string) => {

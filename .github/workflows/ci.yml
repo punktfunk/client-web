@@ -6,6 +6,10 @@ on:
     tags: ["v*"]
   pull_request:
 
+# Read-only unless a job asks for more: `release` writes, and `image` pushes with its own secrets.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -44,8 +48,8 @@ jobs:
           path: apps/web/screenshots/
 
   # The Rust half. Natively: the credential ceremony and the signature encodings, where the
-  # client and the host can disagree silently. On wasm: clippy over everything else, which only
-  # compiles there. Neither links, so neither needs emsdk.
+  # client and the host can disagree silently. On wasm: clippy over everything else, tests
+  # included, which only compiles there. Neither links, so neither needs emsdk.
   check:
     runs-on: ubuntu-latest
     defaults:
@@ -62,7 +66,7 @@ jobs:
           workspaces: packages/stream
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo clippy --target wasm32-unknown-emscripten -- -D warnings
+      - run: cargo clippy --target wasm32-unknown-emscripten --all-targets -- -D warnings
       - run: cargo test
 
   # The server that serves the page and proxies the hosts' API (server/).

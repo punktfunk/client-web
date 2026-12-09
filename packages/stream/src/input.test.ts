@@ -190,6 +190,62 @@ test("the lock is plain; raw asks for the mouse's own counts and falls back only
   assert.deepEqual(await lockWith(true, "SecurityError"), [{ unadjustedMovement: true }], "no gesture, no second try");
 });
 
+test("a browser without pointer lock takes the click as absolute input", () => {
+  const sent: string[] = [];
+  const mod = { _pf_input: (kind: number, code: number) => sent.push(`${kind}:${code}`) };
+  const canvas = {
+    focus() {},
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
+  } as unknown as HTMLCanvasElement;
+  const pipe = new InputPipe(mod as never, canvas, { streamWidth: 1920, streamHeight: 1080, pointer: "capture", deadzone: 0.05 });
+  const doc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { pointerLockElement: null };
+  try {
+    assert.doesNotThrow(() => pipe.capture(true));
+    (pipe as unknown as { pointer(e: unknown, phase: string): void }).pointer(
+      { pointerType: "mouse", pointerId: 1, clientX: 0, clientY: 0, buttons: 1, preventDefault() {} },
+      "down",
+    );
+    assert.deepEqual(sent, ["3:0", "4:1"]);
+  } finally {
+    (globalThis as { document?: unknown }).document = doc;
+  }
+});
+
+test("side buttons on the picture do not leave the page while attached", () => {
+  const g = globalThis as Record<string, unknown>;
+  const saved = g.document;
+  const canvas = Object.assign(new EventTarget(), { style: {}, focus() {} });
+  g.window = new EventTarget();
+  g.document = Object.assign(new EventTarget(), { pointerLockElement: null });
+  Object.defineProperty(navigator, "getGamepads", { value: () => [], configurable: true });
+  const pipe = new InputPipe({} as never, canvas as unknown as HTMLCanvasElement, {
+    streamWidth: 1920,
+    streamHeight: 1080,
+    pointer: "absolute",
+    deadzone: 0.05,
+  });
+  const prevented = (type: string, button: number) => {
+    const e = Object.assign(new Event(type, { cancelable: true }), { button });
+    canvas.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  try {
+    pipe.attach();
+    for (const type of ["mouseup", "auxclick"]) {
+      assert.deepEqual([0, 1, 2, 3, 4].map((b) => prevented(type, b)), [false, false, false, true, true], type);
+    }
+    pipe.detach();
+    assert.equal(prevented("mouseup", 3), false);
+    assert.equal(prevented("auxclick", 4), false);
+  } finally {
+    delete g.window;
+    g.document = saved;
+    delete (navigator as { getGamepads?: unknown }).getGamepads;
+  }
+});
+
 test("a wheel turned down scrolls down: the wire is up-positive, the browser down-positive", () => {
   const sent: Array<[number, number, number]> = [];
   const mod = { _pf_input: (kind: number, code: number, x: number) => sent.push([kind, code, x]) };
@@ -290,6 +346,21 @@ test("Meta's release lets go of the keys pressed under it, not those held before
   assert.deepEqual(sent, ["1:87"]);
 });
 
+test("detaching lets go of what the host holds", () => {
+  const { sent, pipe, key } = keyPipe();
+  key("KeyA", true, PICTURE);
+  // A finger on the picture, in touch slot 0.
+  (pipe as unknown as { touches: Map<number, number> }).touches.set(7, 0);
+  const doc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { pointerLockElement: null };
+  try {
+    pipe.detach();
+  } finally {
+    (globalThis as { document?: unknown }).document = doc;
+  }
+  assert.deepEqual(sent, ["0:65", "1:65", "11:0"]);
+});
+
 test("a lost focus lets go of keys and pads", () => {
   const { sent, pipe, key } = keyPipe();
   const internals = pipe as unknown as { arrive(g: unknown): void; release(): void };
@@ -297,4 +368,99 @@ test("a lost focus lets go of keys and pads", () => {
   key("KeyA", true, PICTURE);
   internals.release();
   assert.deepEqual(sent, ["0:65", "1:65", "pad2:0,0,0,0,0,0,0"]);
+});
+
+const MAC =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+const WINDOWS =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+
+/** Run `f` as a page that reports `ua`; Node's own `userAgent` comes back after. */
+const withUA = (ua: string, f: () => void) => {
+  Object.defineProperty(navigator, "userAgent", { value: ua, configurable: true });
+  try {
+    f();
+  } finally {
+    delete (navigator as { userAgent?: unknown }).userAgent;
+  }
+};
+
+/** A key event that reports the Caps Lock state `on`, as the browser does. */
+const caps = (on: boolean): Partial<KeyboardEvent> => ({ getModifierState: (k: string) => k === "CapsLock" && on });
+
+const TAP = ["0:20", "1:20"];
+
+test("on Apple platforms Caps Lock is one tap per toggle when the browser reports one edge per toggle", () => {
+  withUA(MAC, () => {
+    const { sent, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, TAP, "turned on: one tap, nothing left down");
+    key("CapsLock", false, PICTURE, caps(false));
+    assert.deepEqual(sent, [...TAP, ...TAP], "turned off: one tap");
+  });
+});
+
+test("on Apple platforms Caps Lock is one tap per press when the browser reports a down and an up", () => {
+  withUA(MAC, () => {
+    const { sent, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, TAP, "the tap is whole at the down, nothing is held for the press");
+    key("CapsLock", false, PICTURE, caps(true));
+    key("CapsLock", true, PICTURE, caps(false));
+    key("CapsLock", false, PICTURE, caps(false));
+    assert.deepEqual(sent, [...TAP, ...TAP]);
+  });
+});
+
+test("on Apple platforms a Caps Lock that is on does not stop a chord", () => {
+  withUA(MAC, () => {
+    const { fired, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    key("ControlLeft", true, PICTURE, { ctrlKey: true });
+    key("AltLeft", true, PICTURE, { ctrlKey: true, altKey: true });
+    key("ShiftLeft", true, PICTURE, CHORD);
+    key("KeyO", true, PICTURE, CHORD);
+    assert.deepEqual(fired, ["ring"]);
+  });
+});
+
+test("on Apple platforms a toggle the host missed is not sent, and a later press compares against the host's lock", () => {
+  withUA(MAC, () => {
+    const { sent, pipe, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, TAP, "the host's lock is on");
+    // Off in the menu: nothing is sent, so the host stays on. A blur changes nothing either.
+    key("CapsLock", true, IN_MENU, caps(false));
+    key("CapsLock", false, IN_MENU, caps(false));
+    (pipe as unknown as { release(): void }).release();
+    assert.deepEqual(sent, TAP);
+    // On again: the host already holds on.
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, TAP, "the state the host holds is not sent again");
+    key("CapsLock", true, PICTURE, caps(false));
+    assert.deepEqual(sent, [...TAP, ...TAP]);
+  });
+});
+
+test("a Caps Lock event on a browser without getModifierState keeps its edges on Apple platforms", () => {
+  withUA(MAC, () => {
+    const { sent, key } = keyPipe();
+    key("CapsLock", true, PICTURE);
+    assert.deepEqual(sent, ["0:20"]);
+    key("CapsLock", false, PICTURE);
+    assert.deepEqual(sent, ["0:20", "1:20"]);
+  });
+});
+
+test("off Apple platforms Caps Lock keeps its edges whatever the lock reports", () => {
+  withUA(WINDOWS, () => {
+    const { sent, key } = keyPipe();
+    key("CapsLock", true, PICTURE, caps(true));
+    assert.deepEqual(sent, ["0:20"]);
+    key("CapsLock", false, PICTURE, caps(true));
+    assert.deepEqual(sent, ["0:20", "1:20"]);
+    key("CapsLock", true, PICTURE, caps(false));
+    key("CapsLock", false, PICTURE, caps(false));
+    assert.deepEqual(sent, ["0:20", "1:20", "0:20", "1:20"]);
+  });
 });
