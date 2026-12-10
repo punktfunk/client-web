@@ -159,6 +159,36 @@ test("pairing pins an identity that signs, and its later keys only when they hol
   await assert.rejects(() => pairedPin(unattested), /doesn't prove its identity/i);
 });
 
+test("a host paired at one address keeps its pairing at another, once its pin vouches there", async () => {
+  const { hosts } = await import("./pf-connect.ts");
+  const kept = new Map<string, string>();
+  const real = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+  } as Storage;
+  try {
+    const { fingerprint, named } = await laterPin();
+    hosts.remember("https://192.168.1.25:47990", { fingerprint, keys: named, deviceKey: "v2", label: "Desk" });
+    const vpn = "https://100.64.0.7:47990";
+    assert.deepEqual(await hosts.pairedElsewhere(vpn, LATER), {
+      fingerprint,
+      next: undefined,
+      keys: named,
+      deviceKey: "v2",
+      deviceName: undefined,
+    });
+    // The pairing's own origin is not "elsewhere", and a host this browser never paired has none.
+    assert.equal(await hosts.pairedElsewhere("https://192.168.1.25:47990", LATER), null);
+    assert.equal(await hosts.pairedElsewhere(vpn, VECTOR), null);
+    // The certificate alone proves nothing: its signatures must cover this plane's own hash.
+    const other = { ...LATER, cert_hash_sha256: bend(LATER.cert_hash_sha256) };
+    assert.equal(await hosts.pairedElsewhere(vpn, other), null);
+  } finally {
+    globalThis.localStorage = real;
+  }
+});
+
 test("originOf takes https anywhere and http only on loopback", async () => {
   const { originOf } = await import("./pf-connect.ts");
   assert.equal(originOf("192.168.1.25"), "https://192.168.1.25:47990");

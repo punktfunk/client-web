@@ -544,6 +544,13 @@ export class Engine {
       });
     }
 
+    // An address with no pairing of its own may be a host paired at another one: its pin
+    // vouches for this plane, so the pairing is kept here too and no PIN is asked.
+    if (!pf.hosts.fingerprint(origin)) {
+      const paired = await pf.hosts.pairedElsewhere(origin, this.plane);
+      if (stale()) return;
+      if (paired) pf.hosts.remember(origin, paired);
+    }
     // A link's pin: a known host must be the one it names, and an unknown one must prove it is.
     const stored = pf.hosts.fingerprint(origin);
     const expect = opts.expectFingerprint?.toLowerCase();

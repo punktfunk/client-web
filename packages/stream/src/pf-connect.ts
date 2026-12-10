@@ -420,6 +420,24 @@ export const hosts = {
     all[origin] = { ...all[origin], ...fields, seen: Date.now() };
     save(all);
   },
+  /** The pairing this browser holds, under another origin, with the host behind `plane`, when
+   *  that pin vouches for this plane: one host at a second address. The host knows this browser
+   *  by its key, not by where it came from, so the pairing holds at `origin` too. `null` for a
+   *  host this browser is not paired with, and for a plane the pin does not vouch for. */
+  async pairedElsewhere(origin: string, plane: Plane): Promise<KnownHost | null> {
+    const fingerprint = await hostFingerprint(plane);
+    const all = hosts.all();
+    const at = Object.keys(all).find((o) => o !== origin && !!fingerprint && all[o]?.fingerprint === fingerprint);
+    const twin = at ? all[at] : undefined;
+    if (!twin?.fingerprint) return null;
+    const pin: HostPin = { fingerprint: twin.fingerprint, next: twin.next, keys: twin.keys };
+    try {
+      await verify(plane, pin);
+    } catch {
+      return null;
+    }
+    return { ...pin, deviceKey: twin.deviceKey, deviceName: twin.deviceName };
+  },
   forget(origin: string): void {
     const all = hosts.all();
     delete all[origin];
