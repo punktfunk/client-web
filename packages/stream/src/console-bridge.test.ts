@@ -1,5 +1,5 @@
 // `console-bridge-vectors.json` is punktfunk's `clients/shared/console-bridge-vectors.json` at
-// 7047e80893421fc5ff89478d62f3008b37179064, copied verbatim; the Rust, Swift and Kotlin twins
+// 54c09c3544cb5f8a834b14e7689d057895adebad, copied verbatim; the Rust, Swift and Kotlin twins
 // replay the same file. Only `codes.push` runs here: `rust/host.rs` decodes a kind with
 // `bridge::Push::from_code`.
 

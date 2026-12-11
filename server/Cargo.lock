@@ -545,7 +545,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 [[package]]
 name = "fec-rs"
 version = "0.1.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=1e6fdab64d1d25b85ba917602ef59da1239a1314#1e6fdab64d1d25b85ba917602ef59da1239a1314"
+source = "git+https://git.unom.io/unom/punktfunk?rev=54c09c3544cb5f8a834b14e7689d057895adebad#54c09c3544cb5f8a834b14e7689d057895adebad"
 
 [[package]]
 name = "find-msvc-tools"
@@ -1409,7 +1409,7 @@ dependencies = [
 [[package]]
 name = "punktfunk-core"
 version = "0.49.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=1e6fdab64d1d25b85ba917602ef59da1239a1314#1e6fdab64d1d25b85ba917602ef59da1239a1314"
+source = "git+https://git.unom.io/unom/punktfunk?rev=54c09c3544cb5f8a834b14e7689d057895adebad#54c09c3544cb5f8a834b14e7689d057895adebad"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
