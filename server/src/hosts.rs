@@ -395,6 +395,20 @@ mod tests {
         }
     }
 
+    /// The browse runs on punktfunk's patched `mdns-sd`, which caps what a LAN sender can make
+    /// the daemon hold. The monorepo's own `[patch]` does not reach a git dependency.
+    #[test]
+    fn mdns_is_the_patched_copy() {
+        let entry = include_str!("../Cargo.lock")
+            .split("[[package]]")
+            .find(|p| p.contains("name = \"mdns-sd\""))
+            .expect("mdns-sd is locked");
+        assert!(
+            entry.contains("source = \"git+https://git.unom.io/unom/punktfunk?"),
+            "{entry}"
+        );
+    }
+
     #[test]
     fn ids_are_url_safe_and_unique() {
         let dir = std::env::temp_dir().join(format!("pf-hosts-{}", std::process::id()));

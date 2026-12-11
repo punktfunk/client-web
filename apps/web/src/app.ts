@@ -469,6 +469,7 @@ class App {
         return this.showLibrary();
       }
       case "starting":
+        if (s.lost) return this.show({ kind: "connecting", origin: s.origin, phase: "reconnecting" });
         if (s.opening) return this.show({ kind: "connecting", origin: s.origin, phase: "opening", host: this.nameOf(s.origin) });
         return this.show({ kind: "connecting", origin: s.origin, phase: "starting" });
       case "profile-locked": {

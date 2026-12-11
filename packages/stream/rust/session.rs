@@ -272,8 +272,10 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
             exclude_codecs: 0,
             // The page shows the mode it asks for; it renders at no scale above it.
             view: None,
-            // The page can't measure its glass and never sent a size: the host keeps none.
+            // The page can't measure its glass or its monitor and never sent a size: the host
+            // keeps none.
             display_mm: punktfunk_core::quic::DisplaySize::Kept,
+            monitor_mm: punktfunk_core::quic::DisplaySize::Kept,
         });
     });
 }
@@ -562,8 +564,10 @@ pub unsafe extern "C" fn pf_session_hello(
             view: None,
             // No presets here, so no host screen to wish for: the device's pick decides.
             screen_wish: None,
-            // A page knows neither the panel's size nor, for sure, the OS under the browser.
+            // A page knows neither the panel's size, the monitor's, nor for sure the OS under the
+            // browser.
             display_mm: None,
+            monitor_mm: None,
             platform: None,
             // A browser has no client certificate; it moves its key over the token exchange.
             rollover: None,

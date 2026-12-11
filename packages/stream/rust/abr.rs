@@ -98,6 +98,9 @@ impl Abr {
         let facts = Facts {
             bitrate_kbps,
             resolved_bitrate_kbps: welcome.bitrate_kbps,
+            // Core's own ceiling and probe target: a page has no environment to override them.
+            max_mbps: None,
+            probe_kbps: None,
             codec: welcome.codec,
             bit_depth: welcome.bit_depth,
             chroma_format: welcome.chroma_format,
