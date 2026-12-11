@@ -687,8 +687,11 @@ export class ConsoleUi implements Ui {
         }
         return;
       case "connecting":
-        // `opening`: the host took the unlock and starts the profile's desktop.
-        if (this.dialled) c.phase(s.phase === "opening" ? 6 : 0);
+        if (!this.dialled) return;
+        // `opening`: the host took the unlock and starts the profile's desktop. A redial says so
+        // once, not again for each try.
+        if (s.phase !== "reconnecting") return c.phase(s.phase === "opening" ? 6 : 0);
+        if (was?.kind !== "connecting" || was.phase !== "reconnecting") c.phase(4, m.notice_reconnecting());
         return;
       case "unlock":
         // The host wants the profile's unlock: the console's prompt opens with its sentence.

@@ -34,6 +34,7 @@ import { WtCarrier } from "./carrier/wt.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { passFor, TooMany } from "./pass.ts";
 import { hostSaid, words } from "./words.ts";
+import { Redial } from "./session-end.ts";
 
 export type { AudioSnapshot, AudioState } from "./audio.ts";
 export type { MicState } from "./mic.ts";
@@ -45,7 +46,7 @@ export { type HostTarget, type KnownHost, type Plane, type Reach, hosts, originO
 const CRED = { EMPTY: 0, READY: 1, NEEDS_SIGNATURE: 2, PAIRING: 3, PAIRED: 4, FAILED: 5 } as const;
 const SESSION = { IDLE: 0, OFFERED: 1, LIVE: 2, FAILED: 3 } as const;
 /** The host's application close codes this engine reads (`punktfunk_core::reject`). */
-const CLOSE = { QUIT: 0x51, PAIR_DENIED: 0x64, ACCESS_EXPIRED: 0x69, HOST_POWER: 0x6b, PROFILE_LOCKED: 0x74 } as const;
+const CLOSE = { QUIT: 0x51, PAIR_DENIED: 0x64, ACCESS_EXPIRED: 0x69, HOST_POWER: 0x6b, PATH_SHRANK: 0x73, PROFILE_LOCKED: 0x74 } as const;
 /** Where the stream plays was refused: an unknown profile, no seat, a seat taken or not up, a
  *  profile that wants its unlock. The host decides these only after it admitted the device. */
 const PLACEMENT_REFUSED = new Set<number>([0x6c, 0x6d, 0x6e, 0x6f, CLOSE.PROFILE_LOCKED]);
@@ -63,6 +64,8 @@ const PAIR_REFUSED: Readonly<Record<number, () => string>> = {
 };
 /** A carrier that never opened: no host was heard at all. */
 const NEVER_OPENED = -2;
+/** A close core reads as a lost link: the carrier failing, or a path too small for the stream. */
+const lostLink = (code: number): boolean => code < 0 || code === CLOSE.PATH_SHRANK;
 /** WebTransport, or a WebSocket through the page server's bridge. */
 type CarrierKind = "wt" | "ws";
 /** The carrier that last opened for each origin, for the page's lifetime: a reconnect or a door's
@@ -169,8 +172,10 @@ export type EngineState =
    *  per connection — the host's name and the library are read through `host`, not carried. */
   | { kind: "ready"; origin: string; host: Host }
   /** `startStream` has been called and the host has not answered yet. `opening`: it took the
-   *  unlock this dial carried and holds the dial while the profile's desktop starts. */
-  | { kind: "starting"; origin: string; opening?: boolean }
+   *  unlock this dial carried and holds the dial while the profile's desktop starts. `lost`: the
+   *  stream's link was lost and this dials it again on core's redial schedule; the title keeps
+   *  running on the host. */
+  | { kind: "starting"; origin: string; opening?: boolean; lost?: boolean }
   /** The host wants the profile's unlock before it streams: a PIN or an account password.
    *  `said` is its sentence for an unlock it refused; unset, it only asks. `startStream` with
    *  an `unlock` dials again, and `leave` goes back to `ready`. */
@@ -329,6 +334,10 @@ export class Engine {
   /** When the dial under way gives up on a host that has not answered, on `performance.now()`;
    *  `0` with none. */
   private dialBy = 0;
+  /** The redial budget of the stream the player last started. Its restarts keep it. */
+  private redial = new Redial();
+  /** The redial due once the wait `redial` gave is over. */
+  private redialTimer: ReturnType<typeof setTimeout> | undefined;
   private lastFrames = 0;
   private lastSecond = 0;
   /** What the input pipe was last told the stream measures; a reconfigure moves it. */
@@ -702,6 +711,7 @@ export class Engine {
     this.unlocking = this.holdUnlock(unlock);
     this.refused = 0;
     this.fellBackFrom = 0;
+    this.redial = new Redial();
     this.offer(false);
     this.set({ kind: "starting", origin: this.origin });
     this.streamed = stream;
@@ -738,16 +748,29 @@ export class Engine {
   }
 
   /** The same stream again on a fresh connection, offering what `offer` allows now. The title
-   *  keeps running on the host. False when no stream is up to restart. */
+   *  keeps running on the host, and a redial stays one. False when no stream is up to restart. */
   private restart(sdr: boolean): boolean {
     const origin = this.origin;
     const opts = this.streamed;
-    if (!origin || !opts || (this.state.kind !== "streaming" && this.state.kind !== "starting")) return false;
+    const s = this.state;
+    if (!origin || !opts || (s.kind !== "streaming" && s.kind !== "starting")) return false;
     this.stopSession();
     this.offer(sdr);
-    this.set({ kind: "starting", origin });
+    this.set({ kind: "starting", origin, ...(s.kind === "starting" && s.lost ? { lost: true } : {}) });
     this.pendingStream = opts;
     this.dialBox();
+    return true;
+  }
+
+  /** The stream's link was lost, or a redial of it did not connect: dial the stream again once
+   *  the budget's wait is over. False once the budget is spent, or with no stream to dial. */
+  private redialLost(): boolean {
+    const origin = this.origin;
+    const wait = origin && this.streamed ? this.redial.next(performance.now()) : null;
+    if (!origin || wait === null) return false;
+    this.stopSession();
+    this.set({ kind: "starting", origin, lost: true });
+    this.redialTimer = setTimeout(() => this.restart(false), wait);
     return true;
   }
 
@@ -1401,19 +1424,26 @@ export class Engine {
    * plane first, then the transport's own close — and the first one settles the state: the
    * second finds it already in a terminal kind and leaves it. A pairing ends in its ceremony's
    * verdict, else refused. A request for access ends refused unless the host said `Pending`
-   * first. A stream ends in the host's sentence, else as lost or closed. A dial that never opened
-   * names the port to check, or the page's server for the bridge. A close in `idle` is this
-   * engine's own `disconnect`.
+   * first. A lost link on a stream, or on its redial, dials the stream again while the redial
+   * budget lasts, and ends as lost after. Any other stream ends in the host's sentence, else as
+   * closed. A dial that never opened names the port to check, or the page's server for the
+   * bridge. A close in `idle` is this engine's own `disconnect`.
    */
   private onClosed(code: number, reason: string): void {
     const origin = this.origin;
-    if (!origin || this.state.kind === "idle") return;
+    const s = this.state;
+    if (!origin || s.kind === "idle") return;
     // The bridge failed here: the next dial tries WebTransport first again.
     if (code < 0 && this.carrierKind === "ws") carrierHint.delete(origin);
     // The host's sentence, else the page's own for a pairing refusal it sent by code alone.
     const said = reason.trim() || PAIR_REFUSED[code]?.() || "";
+    if (code === NEVER_OPENED && this.fallback) return this.fallback();
+    if (lostLink(code) && (s.kind === "streaming" || (s.kind === "starting" && s.lost))) {
+      if (this.redialLost()) return;
+      this.stopSession();
+      return this.set({ kind: "error", origin, message: words.ended_lost() });
+    }
     if (code === NEVER_OPENED) {
-      if (this.fallback) return this.fallback();
       this.stopSession();
       return this.set({
         kind: "error",
@@ -1485,11 +1515,12 @@ export class Engine {
     this.set({ kind: "error", origin, message });
   }
 
-  /** The session's pipes, its wasm state and its dial's budget, torn down together. Idempotent.
-   *  The wasm session goes too, so the next dial starts from `Hello`, and the keyboard lock, so a
-   *  page left fullscreen gives system keys back. */
+  /** The session's pipes, its wasm state, its dial's budget and a redial still due, torn down
+   *  together. Idempotent. The wasm session goes too, so the next dial starts from `Hello`, and
+   *  the keyboard lock, so a page left fullscreen gives system keys back. */
   private stopSession(): void {
     this.dialBy = 0;
+    clearTimeout(this.redialTimer);
     this.mod._pf_session_reset?.();
     keyboardLock()?.unlock?.();
     this.mic?.stop();
@@ -1545,13 +1576,17 @@ export class Engine {
     const pending = phase === SESSION.OFFERED && (this.mod._pf_session_pending?.() ?? 0) > 0;
     if (pending) this.dialBy = 0;
     // A dial the host leaves unanswered ends as a native client's connect does, closed with QUIT
-    // so the host drops whatever it began. A pairing with its verdict waits on nothing.
-    const kind = this.state.kind;
+    // so the host drops whatever it began, and a redial asks the budget again. A pairing with its
+    // verdict waits on nothing.
+    const was = this.state;
+    const kind = was.kind;
     const dialling = kind === "connecting" || kind === "starting" || kind === "awaiting-approval" || (kind === "pairing" && !this.settled);
     if (dialling && this.dialBy && phase !== SESSION.LIVE && performance.now() > this.dialBy) {
       this.stopSession();
       this.mod._pf_wt_close?.(CLOSE.QUIT);
-      return this.set({ kind: "unreachable", origin });
+      const redialing = was.kind === "starting" && was.lost;
+      if (redialing && this.redialLost()) return;
+      return this.set(redialing ? { kind: "error", origin, message: words.ended_lost() } : { kind: "unreachable", origin });
     }
     // A request for access the host holds past its own limit and never answers.
     if (phase === SESSION.OFFERED && this.knockSince) {
@@ -1564,7 +1599,8 @@ export class Engine {
       return;
     }
     if (pending && !this.pairing) {
-      if (this.unlocking && this.state.kind === "starting" && !this.state.opening) {
+      // A redial the host holds still reads as reconnecting.
+      if (this.unlocking && this.state.kind === "starting" && !this.state.opening && !this.state.lost) {
         this.set({ kind: "starting", origin, opening: true });
       }
       return;
@@ -1578,6 +1614,8 @@ export class Engine {
     }
     if (phase !== SESSION.LIVE) return;
     this.dialBy = 0;
+    // A minute from the first live frame fills the redial budget again; later calls keep that time.
+    this.redial.streamed(performance.now());
     // A session went live on a plane the pending keys proved: from here on only they vouch.
     if (this.laterKeys && pf.hosts.pin(origin)?.next) {
       pf.hosts.remember(origin, { keys: this.laterKeys, next: undefined });

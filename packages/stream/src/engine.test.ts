@@ -536,6 +536,79 @@ test("a stream no plane can show ends naming its codec", () => {
   assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("ended_decode_failed", { codec: "HEVC" }) });
 });
 
+/** A stream the player started, live: `Welcome` came and a frame read the phase. */
+function streaming() {
+  const { engine, mod } = engineIn("ready");
+  engine.startStream({ width: 1280, height: 720 });
+  Object.assign(mod, { _pf_session_phase: () => 2, _pf_session_audio_channels: () => 0, _pf_hud_text: () => 0 });
+  const snapshot = () => ({ codec: 0x01, width: 0, height: 0, decoded: 0, dropped: 0, uploadMs: 0, backend: null });
+  Object.assign(engine, { video: { snapshot, close() {} } });
+  (engine as unknown as { updateSession(): void }).updateSession();
+  assert.equal(engine.current.kind, "streaming");
+  return { engine, mod };
+}
+
+const REDIALING = { kind: "starting", origin: ORIGIN, lost: true };
+
+test("a lost link redials the stream after 0, 1, 2, 4 and 8 s, then ends as lost", (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { engine, mod } = streaming();
+  for (const wait of [0, 1000, 2000, 4000, 8000]) {
+    // The stream's link, then each redial's, dies before it streams.
+    close(mod, -1);
+    assert.deepEqual(engine.current, REDIALING, `the wait before the ${wait} ms redial`);
+    const before = dialled.length;
+    if (wait > 0) {
+      t.mock.timers.tick(wait - 1);
+      assert.equal(dialled.length, before, `nothing dialled before ${wait} ms`);
+    }
+    t.mock.timers.tick(wait > 0 ? 1 : 0);
+    assert.equal(dialled.length, before + 1, `the stream dialled again at ${wait} ms`);
+    assert.deepEqual(engine.current, REDIALING);
+  }
+  close(mod, -1);
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english("ended_lost") });
+});
+
+test("a path too small redials, and a redial the host leaves unanswered counts as failed", (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { engine, mod } = streaming();
+  close(mod, 0x73);
+  assert.deepEqual(engine.current, REDIALING);
+  t.mock.timers.tick(0);
+  // The host never answers the redial's `Hello`.
+  Object.assign(mod, { _pf_session_phase: () => 1, _pf_session_pending: () => 0 });
+  Object.assign(engine, { dialBy: performance.now() - 1 });
+  const before = dialled.length;
+  (engine as unknown as { updateSession(): void }).updateSession();
+  assert.deepEqual(engine.current, REDIALING, "not unreachable: the budget has more");
+  t.mock.timers.tick(1000);
+  assert.equal(dialled.length, before + 1);
+});
+
+test("a host's own close, a typed close and the player's leave are never redialed", (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ended = streaming();
+  close(ended.mod, 0);
+  assert.deepEqual(ended.engine.current, { kind: "error", origin: ORIGIN, message: english("ended_closed") });
+
+  const expired = streaming();
+  refuse(expired.mod, 0x69, "");
+  close(expired.mod, -1);
+  assert.deepEqual(expired.engine.current, { kind: "error", origin: ORIGIN, message: english("reject_access_expired") });
+
+  // Left during the wait: the redial that was due never dials.
+  const left = streaming();
+  close(left.mod, -1);
+  t.mock.timers.tick(0);
+  close(left.mod, -1);
+  left.engine.leave();
+  const before = dialled.length;
+  t.mock.timers.tick(10_000);
+  assert.equal(dialled.length, before);
+  assert.notEqual(left.engine.current.kind, "starting");
+});
+
 test("only a 401 at sign-in reads as a forgotten pairing", async () => {
   const fetched = globalThis.fetch;
   const device = { spki: async () => "", sign: async () => new Uint8Array(64) };
