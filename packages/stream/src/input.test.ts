@@ -331,6 +331,15 @@ test("a key chord fires on its key and lifts the modifiers; the rest of it stays
   assert.deepEqual(sent, ["0:83", "1:83"]);
 });
 
+test("Keypad Enter goes out as the keypad's key, which every host maps back to Keypad Enter", () => {
+  const { sent, key } = keyPipe();
+  key("NumpadEnter", true, PICTURE);
+  key("NumpadEnter", false, PICTURE);
+  key("Enter", true, PICTURE);
+  key("Enter", false, PICTURE);
+  assert.deepEqual(sent, ["0:108", "1:108", "0:13", "1:13"], "VK_SEPARATOR, then VK_RETURN");
+});
+
 test("Meta's release lets go of the keys pressed under it, not those held before it", () => {
   const { sent, key } = keyPipe();
   key("KeyW", true, PICTURE);
