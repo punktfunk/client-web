@@ -701,13 +701,16 @@ pub unsafe extern "C" fn pf_uni_recv(ptr: *const u8, len: u32) {
 /// One frame from the host. A type this page does not read is skipped.
 fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
     match ty {
-        ServerHello::TYPE if c.phase == Phase::Offered => match ServerHello::from_body(body) {
-            Ok(server) => on_server_hello(c, server),
-            Err(e) => {
-                println!("punktfunk-web: server hello rejected: {e:?}");
-                c.phase = Phase::Failed;
+        // `CODECS` is what this dial's `Hello` offered.
+        ServerHello::TYPE if c.phase == Phase::Offered => {
+            match crate::answer::take(body, CODECS.with(std::cell::Cell::get)) {
+                Ok(server) => on_server_hello(c, server),
+                Err(e) => {
+                    println!("punktfunk-web: server hello rejected: {e}");
+                    c.phase = Phase::Failed;
+                }
             }
-        },
+        }
         // A door's answer for a profile that plays on a seat: the page dials the seat's browser
         // plane and says `Hello` again there. One without a hash names no plane a browser can
         // pin, so it ends the connect.

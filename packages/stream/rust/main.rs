@@ -31,6 +31,8 @@ fn main() {
 // test would never execute.
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod abr;
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod answer;
 #[cfg(target_family = "wasm")]
 mod audio;
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
