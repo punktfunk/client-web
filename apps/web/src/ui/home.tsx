@@ -220,7 +220,7 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
           <MenuSeparator />
           <MenuItem onSelect={() => setEditing(true)}>
             <Pencil />
-            {m.browser_hostcard_rename()}
+            {m.common_rename()}
           </MenuItem>
           <MenuItem onSelect={() => actions.copyLink(host.origin)}>
             <Link2 />

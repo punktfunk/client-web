@@ -183,7 +183,7 @@ function announce(s: Screen): string {
     case "unlock": return s.error ?? m.unlock_title({ name: s.name });
     case "trust": return m.browser_announce_trust_a11y();
     case "link": return m.browser_announce_link_a11y({ name: s.name });
-    case "library": return s.busy ? m.browser_announce_library_loading_a11y() : m.browser_announce_titles_a11y({ count: s.entries.length });
+    case "library": return s.busy ? m.browser_announce_library_loading_a11y() : m.lib_collection_titles({ count: s.entries.length });
     case "streaming": return m.browser_announce_streaming_a11y();
     case "settings": return m.browser_announce_settings_a11y();
     case "error": return `${s.head}. ${s.text}`;

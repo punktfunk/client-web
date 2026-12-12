@@ -32,7 +32,7 @@ export interface Words {
   lib_launcher(): string;
   lib_store_custom(): string;
   lib_store_other(): string;
-  profile_wake_refused(): string;
+  apierr_device_not_allowed_to_wake_seat(): string;
   reject_seat_unavailable(): string;
   profile_in_use_by(p: { device: string }): string;
   profile_in_use(): string;
@@ -85,8 +85,8 @@ export interface Words {
   screen_streams(p: { screen: string }): string;
   screen_in_use(p: { device: string }): string;
   screen_off(): string;
-  screen_locked_hint(): string;
-  screen_host_decides(): string;
+  apierr_display_next_fixed_by_settings(): string;
+  apierr_screen_choice_not_granted(): string;
   screen_show_monitor(): string;
   screen_role_only(): string;
   screen_role_main(): string;

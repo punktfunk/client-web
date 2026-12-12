@@ -231,7 +231,7 @@ function SettingsTabs({ screen, actions }: { screen: SettingsScreen; actions: Ac
           {v.width === 0 && (
             <Toggle
               label={m.browser_resize_stream()}
-              hint={m.browser_resize_stream_hint()}
+              hint={m.player_resolution_match_window_hint()}
               on={v.resizeStream}
               onChange={(on) => set({ resizeStream: on })}
             />
@@ -592,12 +592,12 @@ function ShortcutEditor({
             {m.shortcuts_record()}
           </Button>
           <Button size="sm" variant={mode === "grid" ? "default" : "secondary"} aria-pressed={mode === "grid"} onClick={() => setMode(mode === "grid" ? null : "grid")}>
-            {m.shortcuts_choose()}
+            {m.common_choose()}
           </Button>
         </div>
       </Row>
       {mode === "grid" && (
-        <div role="group" aria-label={m.shortcuts_choose()} className="flex flex-wrap gap-1">
+        <div role="group" aria-label={m.common_choose()} className="flex flex-wrap gap-1">
           {GRID.map(([name, bit]) => {
             const on = pad?.buttons.includes(bit) ?? false;
             const buttons = on ? (pad?.buttons ?? []).filter((b) => b !== bit) : [...(pad?.buttons ?? []), bit];
@@ -629,7 +629,7 @@ function ShortcutEditor({
         <Button size="sm" variant="outline" onClick={onClose}>{m.common_cancel()}</Button>
         {old && (
           <Button size="sm" variant="ghost" className="ml-auto text-destructive" onClick={() => onSave(others.bindings)}>
-            {m.shortcuts_remove()}
+            {m.common_remove()}
           </Button>
         )}
       </div>

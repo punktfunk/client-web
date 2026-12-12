@@ -16,7 +16,7 @@ test("a launch verdict reads by its message id, else as the host sent it", () =>
   const sent = (v: object) => hostSaid(JSON.stringify(v));
   assert.equal(
     sent({ english: "x", id: "launch_closed_at_once", params: { title: "Hades", seconds: "3" } }),
-    "Couldn't start Hades — it closed again after 3 s.",
+    "Couldn't start Hades — it closed again after 3 s",
   );
   assert.equal(sent({ english: "The host's English", id: "launch_from_a_newer_host", params: {} }), "The host's English");
   assert.equal(sent({ english: "No id", id: "", params: {} }), "No id");

@@ -545,7 +545,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 [[package]]
 name = "fec-rs"
 version = "0.1.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=9976e856a5fcd733c6be0f15d66a697baaaf7d1b#9976e856a5fcd733c6be0f15d66a697baaaf7d1b"
+source = "git+https://git.unom.io/unom/punktfunk?rev=8e80194f8c2cabedc48c31bfd99c07c4cb01789c#8e80194f8c2cabedc48c31bfd99c07c4cb01789c"
 
 [[package]]
 name = "find-msvc-tools"
@@ -1152,7 +1152,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "mdns-sd"
 version = "0.22.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=9976e856a5fcd733c6be0f15d66a697baaaf7d1b#9976e856a5fcd733c6be0f15d66a697baaaf7d1b"
+source = "git+https://git.unom.io/unom/punktfunk?rev=8e80194f8c2cabedc48c31bfd99c07c4cb01789c#8e80194f8c2cabedc48c31bfd99c07c4cb01789c"
 dependencies = [
  "fastrand",
  "flume",
@@ -1408,7 +1408,7 @@ dependencies = [
 [[package]]
 name = "punktfunk-core"
 version = "0.49.0"
-source = "git+https://git.unom.io/unom/punktfunk?rev=9976e856a5fcd733c6be0f15d66a697baaaf7d1b#9976e856a5fcd733c6be0f15d66a697baaaf7d1b"
+source = "git+https://git.unom.io/unom/punktfunk?rev=8e80194f8c2cabedc48c31bfd99c07c4cb01789c#8e80194f8c2cabedc48c31bfd99c07c4cb01789c"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
