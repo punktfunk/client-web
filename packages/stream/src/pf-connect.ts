@@ -20,7 +20,7 @@
 // in its place (`HostKeys`).
 
 import { ours, serverFetch, TooMany } from "./pass.ts";
-import { words } from "./words.ts";
+import { hostWord, words } from "./words.ts";
 import type { ProfilePick } from "./profiles.ts";
 import { derToRaw, fromBase64, hexToBytes } from "@punktfunk/host/core";
 
@@ -123,8 +123,10 @@ export async function reachWhy(origin: string, timeoutMs = 4000): Promise<{ reac
     if (r.status === 503 || r.status === 504) return { reach: "unreachable" };
     if (r.status === 502 || (own && !r.ok)) {
       // Plain text is the page's server speaking; anything else (a proxy's HTML page) says nothing.
+      // The server names its message beside the English (`server/src/say.rs`).
       const plain = r.headers.get("content-type")?.startsWith("text/plain") ?? false;
-      const said = plain ? (await r.text().catch(() => "")).trim() : "";
+      const english = plain ? (await r.text().catch(() => "")).trim() : "";
+      const said = english && hostWord(r.headers.get("x-punktfunk-message"), null, english);
       return said ? { reach: "unreachable", said } : { reach: "unreachable" };
     }
     return { reach: r.ok ? "ok" : "blocked" };

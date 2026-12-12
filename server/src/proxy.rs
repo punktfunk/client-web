@@ -5,6 +5,7 @@
 
 use crate::hosts::Hosts;
 use crate::proof::Outcome;
+use crate::say::say;
 use crate::visitor::Visitor;
 use axum::body::{to_bytes, Body, Bytes, HttpBody as _};
 use axum::extract::{Path, Request, State};
@@ -77,7 +78,7 @@ pub async fn listed(
     req: Request,
 ) -> Response {
     let Some(host) = hosts.get(&id) else {
-        return (StatusCode::NOT_FOUND, "This server has no such host.").into_response();
+        return say(StatusCode::NOT_FOUND, "browser_server_no_such_host");
     };
     let url = match upstream_url(&host.addr, host.port, &req) {
         Ok(url) => url,
@@ -98,18 +99,14 @@ pub async fn typed(
     req: Request,
 ) -> Response {
     if !hosts.add_hosts {
-        return (
-            StatusCode::NOT_FOUND,
-            "This server only reaches the hosts it lists.",
-        )
-            .into_response();
+        return say(StatusCode::NOT_FOUND, "browser_server_listed_only");
     }
     // The page's own server, named as a host, would answer itself with the page.
     let own = own_authority(req.uri(), req.headers()) == Some(target.as_str());
     let (ip, port) = match typed_target(&hosts, &target) {
-        Ok(_) if own => return (StatusCode::BAD_REQUEST, OWN_ADDRESS).into_response(),
+        Ok(_) if own => return say(StatusCode::BAD_REQUEST, OWN_ADDRESS),
         Ok(target) => target,
-        Err(say) => return (StatusCode::BAD_REQUEST, say).into_response(),
+        Err(id) => return say(StatusCode::BAD_REQUEST, id),
     };
     let addr = url_host(ip);
     let url = match upstream_url(&addr, port, &req) {
@@ -173,7 +170,7 @@ fn mint(hosts: &Hosts, answer: Response, asked: &HeaderMap) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
-const OWN_ADDRESS: &str = "That is this server's own address, not a host.";
+const OWN_ADDRESS: &str = "browser_server_own_address";
 
 /// A host's address as it goes in a URL: an IPv6 one in brackets.
 pub(crate) fn url_host(ip: IpAddr) -> String {
@@ -302,12 +299,12 @@ pub(crate) fn home_range(ip: IpAddr) -> bool {
     }
 }
 
-/// A target the page typed: a home-network address that is not loopback. The error is the page's
-/// sentence.
+/// A target the page typed: a home-network address that is not loopback. The error is the
+/// message the page shows.
 pub(crate) fn typed_target(hosts: &Hosts, s: &str) -> Result<(IpAddr, u16), &'static str> {
     let (ip, port) = parse_target(s)
         .filter(|(ip, _)| home_range(*ip))
-        .ok_or("Add a host by its IP address on this network, like 192.168.1.25.")?;
+        .ok_or("browser_server_address_only")?;
     if (hosts.machine.loopback)(ip) {
         return Err(OWN_ADDRESS);
     }
@@ -332,10 +329,10 @@ async fn relay(
     let bound = token || !matches!(url.path(), "/api/v1/health" | "/api/v1/webtransport");
     let pin = match (bound, paired_with(&parts.headers), pin) {
         (false, _, pin) => pin,
-        (true, None, _) => return (StatusCode::BAD_REQUEST, RELOAD).into_response(),
+        (true, None, _) => return say(StatusCode::BAD_REQUEST, RELOAD),
         (true, Some(paired), Some(known)) if paired != known => {
             tracing::warn!(host = %addr, "a request named another host than this address's");
-            return (StatusCode::BAD_GATEWAY, NOT_PAIRED).into_response();
+            return say(StatusCode::BAD_GATEWAY, NOT_PAIRED);
         }
         (true, Some(paired), _) => Some(paired),
     };
@@ -426,8 +423,8 @@ async fn relay(
                     presented = %crate::hosts::hex(&presented.unwrap_or_default()),
                     "certificate does not match the pin"
                 );
-                let say = if bound { NOT_PAIRED } else { PIN_CHANGED };
-                return (StatusCode::BAD_GATEWAY, say).into_response();
+                let id = if bound { NOT_PAIRED } else { PIN_CHANGED };
+                return say(StatusCode::BAD_GATEWAY, id);
             }
             // The chain, not the top line: reqwest's own message is only "error sending request".
             gateway(
@@ -446,8 +443,8 @@ const OPEN_BODY: usize = 16 << 10;
 const OPEN_BODY_TIME: Duration = Duration::from_secs(10);
 /// The header the page names its paired host in, by identity fingerprint. Never forwarded.
 pub const HOST_HEADER: &str = "pf-host";
-const RELOAD: &str = "This page is out of date. Reload it and try again.";
-const NOT_PAIRED: &str = "The host at this address isn't the one this browser paired with.";
+const RELOAD: &str = "browser_server_reload";
+const NOT_PAIRED: &str = "browser_not_paired_host";
 
 /// The identity the page paired with, from `pf-host`.
 fn paired_with(headers: &HeaderMap) -> Option<[u8; 32]> {
@@ -455,14 +452,12 @@ fn paired_with(headers: &HeaderMap) -> Option<[u8; 32]> {
     crate::config::parse_fp(named).ok()
 }
 
-pub(crate) const PIN_CHANGED: &str =
-    "This host's certificate changed since it was pinned. If you reinstalled it or moved it to a \
-     new identity, remove its entry from pins.json and restart the server.";
+pub(crate) const PIN_CHANGED: &str = "browser_server_pin_changed";
 
 /// 504, so the page reads it as "nothing answered". A 502 carries a refusal the page shows as said.
 fn gateway(host: &str, what: &str, cause: &str) -> Response {
     tracing::warn!(host, cause, "{what}");
-    (StatusCode::GATEWAY_TIMEOUT, "Couldn't reach this host.").into_response()
+    say(StatusCode::GATEWAY_TIMEOUT, "browser_server_unreachable")
 }
 
 pub(crate) fn client(pin: Option<[u8; 32]>, seen: Seen) -> anyhow::Result<reqwest::Client> {
@@ -913,10 +908,7 @@ mod tests {
         for hosts in [&pinned, &unpinned] {
             let (status, body) = get_with_token(hosts, "/h/desk/api/v1/status", [9; 32]).await;
             assert_eq!(status, StatusCode::BAD_GATEWAY);
-            assert!(
-                body.contains("isn't the one this browser paired with"),
-                "{body}"
-            );
+            assert_eq!(body, crate::say::english(super::NOT_PAIRED));
         }
         let unnamed = Request::get("/h/desk/api/v1/status").header("authorization", "Bearer x");
         let (status, body) = send(&pinned, unnamed.body(Body::empty()).unwrap()).await;
@@ -951,10 +943,7 @@ mod tests {
                 .unwrap();
             let (status, body) = send(&hosts, named).await;
             assert_eq!(status, StatusCode::BAD_GATEWAY, "{step}");
-            assert!(
-                body.contains("isn't the one this browser paired with"),
-                "{body}"
-            );
+            assert_eq!(body, crate::say::english(super::NOT_PAIRED));
             let unnamed = Request::post(format!("{at}/{step}")).body(Body::from("{}"));
             assert_eq!(send(&hosts, unnamed.unwrap()).await.0, 400, "{step}");
         }

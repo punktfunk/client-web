@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::say::{Refusal, PAIRING_FULL, PAIRING_HERE, PAIRING_HOURLY, STREAMS_FULL};
+
 /// A pass holds for 30 days after it was last proven to a host.
 const PASS_LIFE: u64 = 30 * 24 * 60 * 60;
 /// Passes kept; the least recently proven goes first.
@@ -265,28 +267,19 @@ impl Drop for Slot {
     }
 }
 
-const PAIRED_FULL: &str =
-    "this page is carrying as many streams as it can. Try again in a few minutes";
-pub const PAIRING_FULL: &str =
-    "too many browsers are pairing through this page right now. Try again in a few minutes";
-const PAIRING_HERE: &str =
-    "a browser at this address is already pairing through this page. Try again when it's done";
-pub const PAIRING_HOURLY: &str =
-    "this page has taken all the pairing requests it allows for this hour. Try again later";
-
 impl Pools {
-    /// A slot in the paired pool, or the page's sentence.
-    pub fn paired(&self) -> Result<Slot, &'static str> {
+    /// A slot in the paired pool, or why not.
+    pub fn paired(&self) -> Result<Slot, Refusal> {
         let permit = self.paired.clone().try_acquire_owned();
-        let permit = permit.map_err(|_| PAIRED_FULL)?;
+        let permit = permit.map_err(|_| STREAMS_FULL)?;
         Ok(Slot {
             _permit: permit,
             pairing: None,
         })
     }
 
-    /// A slot in the pairing pool for a stranger at `who`, or the page's sentence.
-    pub fn pairing(&self, who: Option<IpAddr>) -> Result<Slot, &'static str> {
+    /// A slot in the pairing pool for a stranger at `who`, or why not.
+    pub fn pairing(&self, who: Option<IpAddr>) -> Result<Slot, Refusal> {
         let who = who.map(subscriber);
         let mut at = self.pairing_at.lock().unwrap();
         if at.contains(&who) {
@@ -444,7 +437,7 @@ mod tests {
         }
         assert_eq!(lanes.pools.pairing(at(30)).err(), Some(PAIRING_HOURLY));
         let paired: Vec<_> = (0..PAIRED).map(|_| lanes.pools.paired().unwrap()).collect();
-        assert_eq!(lanes.pools.paired().err(), Some(PAIRED_FULL));
+        assert_eq!(lanes.pools.paired().err(), Some(STREAMS_FULL));
         drop(paired);
     }
 }
