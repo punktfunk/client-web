@@ -6,6 +6,7 @@
 use crate::hosts::Hosts;
 use crate::lanes::Pass;
 use crate::proxy::own_authority;
+use crate::say;
 use crate::visitor::{Machine, Visitor};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
@@ -133,13 +134,9 @@ fn routed(path: &str) -> bool {
 /// `429`, and when to come back.
 pub fn too_many(wait: Duration) -> Response {
     let secs = wait.as_secs_f64().ceil().max(1.0).to_string();
-    let say = "Too many requests from this address. Wait a minute, then try again.";
-    (
-        StatusCode::TOO_MANY_REQUESTS,
-        [(header::RETRY_AFTER, secs)],
-        say,
-    )
-        .into_response()
+    let id = "browser_too_many";
+    let headers = [(header::RETRY_AFTER, secs), (say::MESSAGE, id.into())];
+    (StatusCode::TOO_MANY_REQUESTS, headers, say::english(id)).into_response()
 }
 
 /// Every route but the static files: only this server's own page, or no page at all.

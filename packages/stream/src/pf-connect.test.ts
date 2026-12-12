@@ -14,7 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { useEnglish } from "./words.testing.ts";
+import { english, useEnglish } from "./words.testing.ts";
 import { verify, hostFingerprint, pairedPin, reach, reachWhy, type HostKeys, type Plane } from "./pf-connect.ts";
 
 useEnglish();
@@ -222,6 +222,11 @@ test("the page's own server is never a certificate to accept", async () => {
     assert.deepEqual(await reachWhy(own), { reach: "unreachable" });
     globalThis.fetch = async () => Promise.reject(new TypeError("Failed to fetch"));
     assert.deepEqual(await reachWhy(own), { reach: "unreachable" }, "a server that is down");
+    // A sentence the server names is the page's message; the English is for a page without it.
+    const coded = { ...plain, "x-punktfunk-message": "browser_server_own_address" };
+    globalThis.fetch = async () => new Response("the server's English", { status: 400, headers: coded });
+    const ownAddress = english("browser_server_own_address");
+    assert.deepEqual(await reachWhy(own), { reach: "unreachable", said: ownAddress });
     // A host the page reaches directly is unchanged: a fast failure is its certificate.
     assert.equal(await reach("https://192.168.1.25:47990"), "blocked");
     globalThis.fetch = async () => new Response(said, { status: 400, headers: plain });

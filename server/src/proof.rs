@@ -8,10 +8,11 @@
 
 use crate::hosts::Hosts;
 use crate::lanes::Pass;
+use crate::say::say;
 use crate::visitor::Visitor;
 use axum::body::Bytes;
 use axum::http::{header, Extensions, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use base64::Engine as _;
 use punktfunk_core::provenance::CLIENT_ADDR_UNKNOWN;
 use punktfunk_core::tls::{cert_fingerprint, verify_plane_attestation, verify_plane_rollover};
@@ -31,13 +32,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// `expires_at`, so a later one is not believed.
 const PLANE_LIFE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
-const NOT_A_HOST: &str =
-    "Nothing at this address answered as a Punktfunk host. Check the address and that the host is \
-     running.";
-const UNATTESTED: &str = "This host's identity is too old to reach by its address. List it on \
-                          this page's server instead.";
-const NO_PLANE: &str = "Browser streaming is off on this host. Turn it on in the host's console, \
-                        under Host → Settings, then restart the host.";
+const NOT_A_HOST: &str = "browser_server_not_a_host";
+const UNATTESTED: &str = "browser_server_identity_old";
 
 /// What one address turned out to be.
 #[derive(Clone)]
@@ -53,7 +49,7 @@ pub enum Outcome {
     },
     /// A host with its browser plane off: its own `404`.
     NoPlane(Bytes),
-    /// Not a host this server relays to. The sentence is the page's.
+    /// Not a host this server relays to: the message the page shows.
     Refused(&'static str),
     /// A pinned address that presented another certificate.
     PinChanged,
@@ -64,17 +60,19 @@ pub enum Outcome {
 impl Outcome {
     /// The page's answer when this is not a host it may reach.
     pub fn refusal(&self) -> Option<Response> {
-        let say = match self {
+        let id = match self {
             Outcome::Host { .. } => return None,
-            Outcome::NoPlane(_) => NO_PLANE,
-            Outcome::Refused(say) => say,
+            Outcome::NoPlane(_) => "browser_plane_off",
+            Outcome::Refused(id) => id,
             Outcome::PinChanged => crate::proxy::PIN_CHANGED,
             Outcome::Unreachable => {
-                let nothing = (StatusCode::GATEWAY_TIMEOUT, "Couldn't reach this host.");
-                return Some(nothing.into_response());
+                return Some(say(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "browser_server_unreachable",
+                ))
             }
         };
-        Some((StatusCode::BAD_GATEWAY, say).into_response())
+        Some(say(StatusCode::BAD_GATEWAY, id))
     }
 }
 

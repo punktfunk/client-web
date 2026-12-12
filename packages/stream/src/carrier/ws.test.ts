@@ -5,6 +5,8 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Feed } from "./feed.ts";
 import { decode, encode, type Frame, TAG } from "./frame.ts";
+import { setWords } from "../words.ts";
+import { english, useEnglish } from "../words.testing.ts";
 
 class FakeSocket {
   static last: FakeSocket;
@@ -119,6 +121,20 @@ test("a socket that drops without a close code is a lost connection", async (t) 
   const { ws, got } = await opened(t);
   ws.drop(1011, "host connection lost");
   assert.deepEqual(got.slice(1), ["closed -1 host connection lost"]);
+});
+
+test("a refusal of the page server's own reads as its message", async (t) => {
+  useEnglish();
+  t.after(() => setWords({} as never));
+  const { ws, got } = await opened(t);
+  ws.drop(4004, "the server's English");
+  assert.deepEqual(got.slice(1), [`closed -1 ${english("browser_server_pairing_full")}`]);
+});
+
+test("a close code the page doesn't know reads as the server said it", async (t) => {
+  const { ws, got } = await opened(t);
+  ws.drop(4999, "the server's English");
+  assert.deepEqual(got.slice(1), ["closed -1 the server's English"]);
 });
 
 test("a message the codec refuses closes the bridge, and the engine hears of it", async (t) => {

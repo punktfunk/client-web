@@ -11,13 +11,12 @@ pub(crate) mod plane;
 
 use crate::hosts::Hosts;
 use crate::lanes::{Slot, PAIRING_LIFE};
-#[cfg(test)]
-use crate::lanes::{PAIRING_FULL, PAIRING_HOURLY};
 use crate::proof::Outcome;
 use crate::proxy;
+use crate::say;
 use crate::visitor::Visitor;
 use axum::body::Bytes;
-use axum::extract::ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{close_code, CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
 use axum::http::{header, request::Parts, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -178,34 +177,31 @@ async fn open(
         .on_upgrade(move |socket| session(socket, target, host, admit))
 }
 
-const PASS_REFUSED: &str =
-    "this page doesn't know this browser's pass for the host. Reload the page and connect again";
-const PAIRING_OVER: &str =
-    "this page gives a browser three minutes to pair with a host. Connect again to try once more";
 const NOT_PUBLISHED: &str =
     "this page reaches only the host's own streaming port for a browser that isn't paired with it";
 const UNANSWERED: &str = "host did not answer";
 
 /// The first message picks the pool: tag 5 with a pass for this host, any port on it; or tag 6
 /// to pair, only to the plane the host published, whose holder serves the identity this server
-/// holds for the host. The refusal is a close code and the page's sentence.
+/// holds for the host. The refusal is a close code and its reason: one the page words
+/// ([`say::Refusal`]), or an operator's phrase.
 async fn admission(
     socket: &mut WebSocket,
     target: &plane::Target,
     a: &Admit,
-) -> Result<(Slot, bool), (u16, &'static str)> {
+) -> Result<(Slot, bool), (u16, String)> {
     let first = match timeout(FIRST, socket.recv()).await {
         Ok(Some(Ok(Message::Binary(m)))) => m,
-        _ => return Err((close_code::POLICY, "no pool asked for")),
+        _ => return Err((close_code::POLICY, "no pool asked for".into())),
     };
     let pools = &a.hosts.lanes.pools;
     match frame::decode(&first) {
         Some(Frame::Pass(pass)) => {
             let pass = crate::hosts::hex(pass);
             if !a.hosts.lanes.passes.hosts(&pass).covers(a.identity) {
-                return Err((close_code::POLICY, PASS_REFUSED));
+                return Err(say::PASS_UNKNOWN.close());
             }
-            let slot = pools.paired().map_err(|say| (close_code::AGAIN, say))?;
+            let slot = pools.paired().map_err(say::Refusal::close)?;
             Ok((slot, false))
         }
         Some(Frame::Pair) => {
@@ -214,25 +210,23 @@ async fn admission(
                 None => crate::proof::published(&a.to.addr, a.to.mgmt, a.to.pin).await,
             };
             if published != Some((target.port, target.hash)) {
-                return Err((close_code::POLICY, NOT_PUBLISHED));
+                return Err((close_code::POLICY, NOT_PUBLISHED.into()));
             }
-            let slot = pools
-                .pairing(a.who)
-                .map_err(|say| (close_code::AGAIN, say))?;
+            let slot = pools.pairing(a.who).map_err(say::Refusal::close)?;
             // The page pins the identity this server relayed the plane under: the plane's holder
             // must serve that identity too, or this server's path to the host is someone else's.
             let key = format!("{}:{}", a.to.addr, a.to.mgmt);
             let Some(held) = a.identity.or_else(|| a.hosts.pin_at(&key)) else {
-                return Err((close_code::POLICY, NOT_PUBLISHED));
+                return Err((close_code::POLICY, NOT_PUBLISHED.into()));
             };
             match crate::proof::plane_serves(&target.addr, target.port, target.hash, held).await {
                 Some(true) => {}
-                Some(false) => return Err((close_code::POLICY, NOT_PUBLISHED)),
-                None => return Err((close_code::AGAIN, UNANSWERED)),
+                Some(false) => return Err((close_code::POLICY, NOT_PUBLISHED.into())),
+                None => return Err((close_code::AGAIN, UNANSWERED.into())),
             }
             Ok((slot, true))
         }
-        _ => Err((close_code::PROTOCOL, "unknown message")),
+        _ => Err((close_code::PROTOCOL, "unknown message".into())),
     }
 }
 
@@ -252,7 +246,7 @@ async fn session(mut socket: WebSocket, target: plane::Target, host: String, adm
     let (_slot, pairing) = match admission(&mut socket, &target, &admit).await {
         Ok(admitted) => admitted,
         Err((code, reason)) => {
-            tracing::info!(host = %host, reason, "bridge session refused");
+            tracing::info!(host = %host, %reason, "bridge session refused");
             let _ = socket.send(close(code, reason)).await;
             return;
         }
@@ -337,7 +331,10 @@ async fn relay(socket: WebSocket, conn: &Connection, counts: &Arc<Counts>) -> u3
             )
         }
         // Only the pairing session's deadline closes the connection from outside `relay`.
-        Err(ConnectionError::LocallyClosed) => (0, vec![close(close_code::AGAIN, PAIRING_OVER)]),
+        Err(ConnectionError::LocallyClosed) => {
+            let (code, reason) = say::PAIRING_OVER.close();
+            (0, vec![close(code, reason)])
+        }
         Err(_) => (0, vec![close(close_code::ERROR, "host connection lost")]),
         Ok(End::Left(code, reason)) => {
             conn.close(VarInt::from_u32(code), &reason);
@@ -489,7 +486,7 @@ async fn to_page(
     }
 }
 
-fn close(code: u16, reason: &'static str) -> Message {
+fn close(code: u16, reason: impl Into<Utf8Bytes>) -> Message {
     Message::Close(Some(CloseFrame {
         code,
         reason: reason.into(),
@@ -858,7 +855,7 @@ mod tests {
         // A pass for another host is a stranger's.
         let mut other = open(s.at, &path, &[]).await.unwrap();
         send(&mut other, Frame::Pass(&[9; 32])).await;
-        assert_eq!(close_code(&mut other).await, (1008, PASS_REFUSED.into()));
+        assert_eq!(close_code(&mut other).await, say::PASS_UNKNOWN.close());
     }
 
     /// A fake host whose plane serves its own answer as `plane` says, and this server listing it,
@@ -884,12 +881,12 @@ mod tests {
             four.push(ws);
         }
         let mut fifth = pairing(&s, &path, "10.0.0.5").await;
-        assert_eq!(close_code(&mut fifth).await, (1013, PAIRING_FULL.into()));
+        assert_eq!(close_code(&mut fifth).await, say::PAIRING_FULL.close());
         // One at a time per address.
         drop(four.pop());
         tokio::time::sleep(Duration::from_millis(200)).await;
         let mut again = pairing(&s, &path, "10.0.0.1").await;
-        assert_eq!(close_code(&mut again).await.0, 1013);
+        assert_eq!(close_code(&mut again).await, say::PAIRING_HERE.close());
         for ws in &mut four {
             let _ = ws.close(None).await;
         }
@@ -903,7 +900,7 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         let mut late = pairing(&s, &path, "10.0.2.1").await;
-        assert_eq!(close_code(&mut late).await, (1013, PAIRING_HOURLY.into()));
+        assert_eq!(close_code(&mut late).await, say::PAIRING_HOURLY.close());
     }
 
     #[tokio::test]

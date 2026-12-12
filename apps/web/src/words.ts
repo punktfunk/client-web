@@ -4,11 +4,12 @@
 import { setWords } from "@punktfunk/stream";
 import { m } from "./paraglide/messages.js";
 
-/** The host's messages by id: its API errors, seat lines, launch verdicts, refusals and closes. A
- *  host names one by a string, so these are looked up by key and are the only ones kept whole. */
+/** The messages a server names by id: the host's API errors, seat lines, launch verdicts, refusals
+ *  and closes, and the page server's `browser_` refusals. A server names one by a string, so these
+ *  are looked up by key and are the only ones kept whole. */
 const HOST: Record<string, (params: Record<string, string>) => string> = {};
 for (const [path, module] of Object.entries(
-  import.meta.glob("./paraglide/messages/{apierr,launch,seatline,reject,close}_*.js", { eager: true }),
+  import.meta.glob("./paraglide/messages/{apierr,launch,seatline,reject,close,browser}_*.js", { eager: true }),
 )) {
   const id = path.slice(path.lastIndexOf("/") + 1, -".js".length);
   HOST[id] = (module as Record<string, (params: Record<string, string>) => string>)[id]!;

@@ -5,6 +5,18 @@
 import type { Carrier } from "../emscripten.ts";
 import type { Feed } from "./feed.ts";
 import { decode, encode, type Frame, TAG } from "./frame.ts";
+import { hostWord } from "../words.ts";
+
+/** The page server's own refusals, by their private close code: `server/src/say.rs` sends these,
+ *  with the English as the reason. */
+const SERVER_REFUSED: Readonly<Record<number, string>> = {
+  4001: "browser_server_pass_unknown",
+  4002: "browser_server_pairing_over",
+  4003: "browser_server_streams_full",
+  4004: "browser_server_pairing_full",
+  4005: "browser_server_pairing_here",
+  4006: "browser_server_pairing_hourly",
+};
 
 /** How often the bridge is pinged. The round trip it measures is what `rttUs` reports. */
 const PING_MS = 1000;
@@ -69,8 +81,9 @@ export class WsCarrier implements Carrier {
         if (this.ws !== ws) return;
         const live = this.live;
         this.stop();
-        // No tag 3 first: the host never said why, which to the engine is a lost connection.
-        if (live) return this.feed.closed(-1, e.reason);
+        // No tag 3 first: the host never said why, which to the engine is a lost connection. The
+        // page server may have: a refusal of its own, worded here.
+        if (live) return this.feed.closed(-1, hostWord(SERVER_REFUSED[e.code], null, e.reason));
         console.error("punktfunk: bridge closed before it opened", e.code, e.reason);
         reject(new Error(`bridge closed with ${e.code} before it opened`));
       };
