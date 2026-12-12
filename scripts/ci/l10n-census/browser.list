@@ -1,0 +1,38 @@
+apps/web/src/_e2e.ts	FAIL leave() landed in
+apps/web/src/_e2e.ts	FAIL left ready while idle: {}
+apps/web/src/_e2e.ts	FAIL needs pairing and no pin given
+apps/web/src/_e2e.ts	FAIL never reached streaming; last
+apps/web/src/_e2e.ts	FAIL not ready:
+apps/web/src/_e2e.ts	FAIL second stream:
+apps/web/src/_e2e.ts	FAIL stuck in
+apps/web/src/_e2e.ts	FAIL too few frames decoded
+apps/web/src/ui/fixtures.ts	Ctrl+Alt+Shift+O, or Select + A on a controller
+apps/web/src/ui/fixtures.ts	Disco Elysium
+apps/web/src/ui/fixtures.ts	Getting Kid's desk ready…
+apps/web/src/ui/fixtures.ts	Getting ready…
+apps/web/src/ui/fixtures.ts	Hollow Knight
+apps/web/src/ui/fixtures.ts	In use by Pixel 9
+apps/web/src/ui/fixtures.ts	Living room
+apps/web/src/ui/fixtures.ts	Living room
+apps/web/src/ui/fixtures.ts	Living room
+apps/web/src/ui/fixtures.ts	Living room
+apps/web/src/ui/fixtures.ts	Living room
+apps/web/src/ui/fixtures.ts	Living room
+apps/web/src/ui/fixtures.ts	Living room
+apps/web/src/ui/fixtures.ts	Mario Kart Wii
+apps/web/src/ui/fixtures.ts	No answer
+apps/web/src/ui/fixtures.ts	Nothing responded at 192.168.1.99:47990. Check the address, and that the host is running.
+apps/web/src/ui/fixtures.ts	Old desk
+apps/web/src/ui/fixtures.ts	Outer Wilds
+apps/web/src/ui/fixtures.ts	Own screen
+apps/web/src/ui/fixtures.ts	Return of the Obra Dinn
+apps/web/src/ui/fixtures.ts	Safari on Mac
+apps/web/src/ui/fixtures.ts	Signing in…
+apps/web/src/ui/fixtures.ts	Slay the Spire
+apps/web/src/ui/fixtures.ts	Steam Big Picture
+apps/web/src/ui/fixtures.ts	That PIN was refused.
+apps/web/src/ui/fixtures.ts	That isn't this profile's PIN.
+apps/web/src/ui/fixtures.ts	Too many wrong PINs. Try again in 3 minutes.
+apps/web/src/ui/screens.stories.tsx	Hades is hidden for Kid
+apps/web/src/ui/screens.stories.tsx	This device can't change this profile. Ask the host's owner to change it in the web console.
+apps/web/src/ui/settings.tsx	Punktfunk web
