@@ -165,5 +165,5 @@ export const wakingLine = (name: string): string => words.profile_waking({ name 
 /** The line a failed wake ends a seat wait with: a refusal as its own sentence, anything else
  *  under the desk it was for. */
 export function wakeFailed(name: string, status: number | undefined, why: string): string {
-  return status === 403 ? words.profile_wake_refused() : words.profile_wake_failed({ name, reason: why });
+  return status === 403 ? words.apierr_device_not_allowed_to_wake_seat() : words.profile_wake_failed({ name, reason: why });
 }

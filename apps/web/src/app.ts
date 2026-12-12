@@ -506,7 +506,7 @@ class App {
             ? m.browser_skew_title()
             : this.dropped
               ? m.ended_unexpected()
-              : m.browser_error_title(),
+              : m.common_error(),
           text: s.skew ? `${sentence(s.message)} ${m.browser_skew_hint()}` : sentence(s.message),
           retry: !s.skew,
         });
@@ -789,7 +789,7 @@ class App {
       this.ui.notify(m.hostcard_link_copied());
     } catch (e) {
       console.warn("punktfunk: copy link", e);
-      this.ui.notify(m.hostcard_link_copy_failed(), "error");
+      this.ui.notify(m.link_copy_failed(), "error");
     }
   }
 
@@ -1125,7 +1125,7 @@ class App {
           enabled: a.available && a.permitted,
           ...(a.available && a.permitted
             ? {}
-            : { reason: a.available ? "This device's access does not include it" : (apiText(a["unavailable_code"] as string | undefined, a["unavailable_params"] as Record<string, string> | undefined, a.unavailable_reason) ?? "Not on this host") }),
+            : { reason: a.available ? m.browser_action_not_granted() : (apiText(a["unavailable_code"] as string | undefined, a["unavailable_params"] as Record<string, string> | undefined, a.unavailable_reason) ?? m.browser_action_not_on_host()) }),
         })),
       });
     } catch (e) {
@@ -1139,7 +1139,7 @@ class App {
     this.setTools({ busy: true });
     try {
       await host.invoke(id);
-      this.setTools({ busy: false, note: "Done. The host is doing it now, and ends every stream first." });
+      this.setTools({ busy: false, note: m.browser_action_done() });
     } catch (e) {
       this.setTools({ busy: false, note: sentence(e instanceof Error ? e.message : String(e)) });
     }
@@ -1151,7 +1151,7 @@ class App {
     this.setTools({ busy: true });
     try {
       const id = await host.uploadLog(pageLog());
-      this.setTools({ busy: false, note: `Sent. The host's console lists it under this device as ${id}.` });
+      this.setTools({ busy: false, note: m.browser_log_sent({ id }) });
     } catch (e) {
       this.setTools({ busy: false, note: sentence(e instanceof Error ? e.message : String(e)) });
     }
@@ -1508,7 +1508,7 @@ class App {
       host,
       play: dial?.entry ? { entry: dial.entry } : {},
       rows: rows ?? [],
-      screen: { kind: "error", head: m.browser_gate_failed_title(), text: sentence(said ?? m.reject_profile_locked()) },
+      screen: { kind: "error", head: m.dial_stream_start_failed(), text: sentence(said ?? m.reject_profile_locked()) },
     };
     if (id) {
       const form = (row ? unlockForm(unlockNeed(row["unlock"])) : null) ?? "password";
@@ -1527,7 +1527,7 @@ class App {
   }
 
   private gateFailed(gate: Gate, line: string): void {
-    this.gateShow(gate, { kind: "error", head: m.browser_gate_failed_title(), text: sentence(line) });
+    this.gateShow(gate, { kind: "error", head: m.dial_stream_start_failed(), text: sentence(line) });
   }
 
   private cancelGate(): void {
@@ -1724,7 +1724,7 @@ try {
   shell.mount({ ...noop, back: () => history.back(), retry: () => location.reload() });
   shell.render({
     kind: "error",
-    head: "This browser can't run the client",
+    head: m.browser_unsupported_title(),
     text: sentence(e instanceof Error ? e.message : String(e)),
     retry: true,
   });

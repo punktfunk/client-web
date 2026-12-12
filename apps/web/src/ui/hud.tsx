@@ -224,7 +224,7 @@ function QuickMenu({ screen, actions }: { screen: Extract<Screen, { kind: "strea
           className={item}
           onClick={() => (endArmed ? actions.endGame() : setEndArmed(true))}
         >
-          {endArmed ? m.ring_end_game_confirm() : m.ring_end_game()}
+          {endArmed ? m.lib_end_game_armed() : m.ring_end_game()}
         </Button>
       )}
       <Button role="menuitem" autoFocus={tv} variant="ghost" className={item} onClick={() => actions.disconnect(false)}>

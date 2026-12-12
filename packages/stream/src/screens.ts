@@ -96,8 +96,8 @@ function targetRow(t: ScreenTarget, current: DisplayTarget): ScreenRow {
 /** Why nothing in the Screen section can be picked: the host's settings file, else the grant
  *  this device lacks. Shown even when there are no rows. */
 export function screenNote(t: ScreenTargets): string | undefined {
-  if (t.locked) return words.screen_locked_hint();
-  if (t.may_choose === false) return words.screen_host_decides();
+  if (t.locked) return words.apierr_display_next_fixed_by_settings();
+  if (t.may_choose === false) return words.apierr_screen_choice_not_granted();
   return undefined;
 }
 

@@ -65,6 +65,8 @@ jobs:
         with:
           workspaces: packages/stream
       - run: cargo fmt --check
+      # Punktfunk's text census from the pinned checkout: English a person reads may only fall.
+      - run: sh ../../scripts/l10n-census.sh --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo clippy --target wasm32-unknown-emscripten --all-targets -- -D warnings
       - run: cargo test

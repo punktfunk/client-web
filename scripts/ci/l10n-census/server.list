@@ -1,0 +1,18 @@
+server/src/bridge.rs	this page doesn't know this browser's pass for the host. Reload the page and connect again
+server/src/bridge.rs	this page gives a browser three minutes to pair with a host. Connect again to try once more
+server/src/lanes.rs	a browser at this address is already pairing through this page. Try again when it's done
+server/src/lanes.rs	this page has taken all the pairing requests it allows for this hour. Try again later
+server/src/lanes.rs	this page is carrying as many streams as it can. Try again in a few minutes
+server/src/lanes.rs	too many browsers are pairing through this page right now. Try again in a few minutes
+server/src/origin.rs	Too many requests from this address. Wait a minute, then try again.
+server/src/proof.rs	Browser streaming is off on this host. Turn it on in the host's console, under Host → Settings, then restart the host.
+server/src/proof.rs	Couldn't reach this host.
+server/src/proof.rs	Nothing at this address answered as a Punktfunk host. Check the address and that the host is running.
+server/src/proof.rs	This host's identity is too old to reach by its address. List it on this page's server instead.
+server/src/proxy.rs	Add a host by its IP address on this network, like 192.168.1.25.
+server/src/proxy.rs	Couldn't reach this host.
+server/src/proxy.rs	That is this server's own address, not a host.
+server/src/proxy.rs	The host at this address isn't the one this browser paired with.
+server/src/proxy.rs	This page is out of date. Reload it and try again.
+server/src/proxy.rs	This server has no such host.
+server/src/proxy.rs	This server only reaches the hosts it lists.

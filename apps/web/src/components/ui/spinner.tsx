@@ -6,6 +6,7 @@
 import { cn } from "@unom/ui/lib/utils";
 import { motion, useReducedMotion, useTime, useTransform } from "motion/react";
 import { type HTMLAttributes, type JSX, useEffect, useRef } from "react";
+import { m } from "../../paraglide/messages.js";
 
 const DURATION_MS = 1600;
 const R_DEPTH = 0.34;
@@ -58,7 +59,7 @@ export function Spinner({ className, ...props }: HTMLAttributes<HTMLDivElement>)
     <div
       ref={ref}
       role="status"
-      aria-label="Loading"
+      aria-label={m.browser_loading()}
       className={cn("relative isolate inline-block size-6", className)}
       {...props}
     >

@@ -47,7 +47,7 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
   const sub = screen.running
     ? m.browser_lib_running_now({ title: screen.running })
     : screen.entries.length
-      ? m.browser_lib_title_count({ count: screen.entries.length })
+      ? m.lib_collection_titles({ count: screen.entries.length })
       : undefined;
   return (
     <Body>
@@ -76,7 +76,7 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
           </Button>
         )}
         {!screen.offline && (
-          <Button size="icon" variant="ghost" aria-label="Host actions" title="Host actions" onClick={() => actions.openTools(true)}>
+          <Button size="icon" variant="ghost" aria-label={m.browser_host_actions()} title={m.browser_host_actions()} onClick={() => actions.openTools(true)}>
             <Server className="size-4" />
           </Button>
         )}
@@ -124,7 +124,7 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
             <Loading label={m.lib_loading()} />
           ) : screen.offline ? (
             <Empty title={screen.host ? m.browser_lib_not_connected({ host: screen.host }) : m.browser_lib_not_connected_this_host()}>
-              <Button size="sm" onClick={() => actions.browse(origin)}>{m.browser_lib_connect()}</Button>
+              <Button size="sm" onClick={() => actions.browse(origin)}>{m.common_connect()}</Button>
             </Empty>
           ) : screen.error ? null : (
             <Empty>{m.lib_empty()}</Empty>
@@ -387,7 +387,7 @@ function HostSheet({ host, tools, actions }: { host: string; tools: NonNullable<
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{host}</DialogTitle>
-          <DialogDescription>What this device may do to the host.</DialogDescription>
+          <DialogDescription>{m.browser_host_actions_body()}</DialogDescription>
         </DialogHeader>
         <div className="grid gap-2">
           {tools.busy && tools.actions.length === 0 && <Spinner className="mx-auto my-4 size-8" />}

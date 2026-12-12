@@ -241,7 +241,7 @@ export class ConsoleUi implements Ui {
     this.live.setAttribute("aria-live", "polite");
     this.leave = Object.assign(document.createElement("button"), {
       type: "button",
-      textContent: "Leave console mode",
+      textContent: m.browser_leave_console(),
       // Out of the console's way until a pointer wants it: a pad never needs it.
       className:
         "fixed right-4 bottom-4 z-3 rounded-full border border-border bg-card/80 px-3 py-1.5 text-xs text-muted-foreground opacity-40 backdrop-blur transition-opacity hover:opacity-100 focus-visible:opacity-100",

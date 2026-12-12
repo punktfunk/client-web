@@ -110,7 +110,7 @@ export function Unlock({ screen, actions }: Props<"unlock">): JSX.Element {
     let secret = typed;
     if (pin) {
       const digits = pinDigits(typed);
-      if ("error" in digits) return setProblem(digits.error === "empty" ? m.unlock_pin_error_empty() : m.unlock_pin_error_shape());
+      if ("error" in digits) return setProblem(digits.error === "empty" ? m.unlock_pin_error_empty() : m.apierr_profile_pin_invalid());
       secret = digits.sent;
     } else {
       const why = passwordProblem(typed);
