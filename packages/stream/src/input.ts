@@ -636,6 +636,11 @@ const OWN_KIND = new Map<number, string>([
   // HORIPAD for Steam.
   [0x0f0d_0196, "horipadsteam"],
   [0x0f0d_01ab, "horipadsteam"],
+  // Steam Controller 2, wired and on BLE, then its two Puck dongles.
+  [0x28de_1302, "steamcontroller2"],
+  [0x28de_1303, "steamcontroller2"],
+  [0x28de_1304, "steamcontroller2puck"],
+  [0x28de_1305, "steamcontroller2puck"],
 ]);
 
 /** The wire byte core gives the pad kind `name`, which `_pf_gamepad_arrival` and the console's
