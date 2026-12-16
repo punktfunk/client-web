@@ -598,13 +598,15 @@ export class InputPipe {
 /**
  * The kind the host builds a pad as, by core's name for it (`GamepadPref::as_str`), by the rules
  * the native clients use: the vendor and product where the browser gives them (Chromium and
- * Firefox put them in the id), else the name (Safari gives only that). Unknown pads get Xbox 360,
- * which every game reads.
+ * Firefox put them in the id), first from `OWN_KIND`, else the name (Safari gives only that).
+ * Unknown pads get Xbox 360, which every game reads.
  */
 export function padKind(id: string): string {
   const ids = /Vendor: ([0-9a-f]{4}) Product: ([0-9a-f]{4})/i.exec(id) ?? /^([0-9a-f]{1,4})-([0-9a-f]{1,4})-/i.exec(id);
   const vid = ids ? parseInt(ids[1]!, 16) : -1;
   const pid = ids ? parseInt(ids[2]!, 16) : -1;
+  const own = OWN_KIND.get(vid * 0x1_0000 + pid);
+  if (own) return own;
   const name = id.toLowerCase();
   if ((vid === 0x054c && pid === 0x0df2) || name.includes("dualsense edge")) return "dualsenseedge";
   if ((vid === 0x054c && pid === 0x0ce6) || name.includes("dualsense")) return "dualsense";
@@ -617,6 +619,16 @@ export function padKind(id: string): string {
   }
   return "xbox360";
 }
+
+/** Pads of a kind of their own that the rules in `padKind` would miss, by vendor and product id
+ *  (`0xVVVV_PPPP`), as `pad-usb-id-vectors.json` declares them. */
+const OWN_KIND = new Map<number, string>([
+  // Xbox Elite: Series 1, Series 2 over USB, Bluetooth and BLE.
+  [0x045e_02e3, "xboxelite"],
+  [0x045e_0b00, "xboxelite"],
+  [0x045e_0b05, "xboxelite"],
+  [0x045e_0b22, "xboxelite"],
+]);
 
 /** The wire byte core gives the pad kind `name`, which `_pf_gamepad_arrival` and the console's
  *  `pref` take; Xbox 360 for a name core does not know. */
