@@ -2,17 +2,24 @@
 //! delta as the first chunk after a configure, so the page reads it out of the bitstream.
 //! Pure, so it is tested off wasm.
 
+use punktfunk_core::quic::Codec;
+
 /// Does this access unit start a decodable picture?
 ///
 /// `EncodedVideoChunk` needs `key` or `delta` and the first chunk must be a key, but the wire
 /// carries no such bit — the native decoders read it from the bitstream, so this does too. The
 /// host sends parameter sets with every IDR, so their presence is the signal: SPS for H.264,
 /// VPS/SPS for HEVC. Anything else is a delta, which is the safe direction — a mislabelled key
-/// corrupts the decoder's state, a mislabelled delta is only dropped.
-pub fn is_keyframe(au: &[u8], codec: u8) -> bool {
-    if codec == punktfunk_core::quic::CODEC_AV1 {
-        return av1_is_keyframe(au);
-    }
+/// corrupts the decoder's state, a mislabelled delta is only dropped. AV1 reads its first frame
+/// header, and every PyroWave unit is a picture of its own.
+pub fn is_keyframe(au: &[u8], codec: Codec) -> bool {
+    let hevc = match codec {
+        Codec::Av1 => return av1_is_keyframe(au),
+        // Intra-only: every access unit is a picture of its own.
+        Codec::PyroWave => return true,
+        Codec::H265 => true,
+        Codec::H264 => false,
+    };
     let mut i = 0;
     while i + 3 < au.len() {
         // Annex B start code, three or four bytes.
@@ -30,7 +37,7 @@ pub fn is_keyframe(au: &[u8], codec: u8) -> bool {
             continue;
         };
         let b = au[payload];
-        let hit = if codec == punktfunk_core::quic::CODEC_HEVC {
+        let hit = if hevc {
             let t = (b >> 1) & 0x3f;
             // IDR_W_RADL, IDR_N_LP, CRA, or the VPS/SPS that precede them.
             matches!(t, 19 | 20 | 21 | 32 | 33)
@@ -93,7 +100,7 @@ mod tests {
 
     #[test]
     fn keyframes_are_read_from_the_bitstream() {
-        let h264 = punktfunk_core::quic::CODEC_H264;
+        let h264 = Codec::H264;
         // SPS (type 7) then an IDR slice (type 5), the shape the host sends.
         assert!(is_keyframe(
             &[0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x65, 0x88],
@@ -105,14 +112,14 @@ mod tests {
         assert!(is_keyframe(&[0, 0, 1, 0x65, 0x88], h264));
         assert!(!is_keyframe(&[], h264));
 
-        let hevc = punktfunk_core::quic::CODEC_HEVC;
+        let hevc = Codec::H265;
         // HEVC types live in bits 6..1: VPS = 32 -> 0x40, IDR_W_RADL = 19 -> 0x26.
         assert!(is_keyframe(&[0, 0, 0, 1, 0x40, 0x01], hevc));
         assert!(is_keyframe(&[0, 0, 0, 1, 0x26, 0x01], hevc));
         // TRAIL_R = 1 -> 0x02 is a delta.
         assert!(!is_keyframe(&[0, 0, 0, 1, 0x02, 0x01], hevc));
 
-        let av1 = punktfunk_core::quic::CODEC_AV1;
+        let av1 = Codec::Av1;
         // Temporal delimiter, sequence header, then OBU_FRAME (0x32: type 6, sized) whose
         // uncompressed header opens `0 00`: shown, KEY_FRAME.
         let key = [0x12, 0x00, 0x0a, 0x02, 0xaa, 0xbb, 0x32, 0x02, 0x10, 0x00];

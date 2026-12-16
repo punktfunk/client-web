@@ -29,9 +29,9 @@ use punktfunk_core::quic::v2::msg::{
 };
 use punktfunk_core::quic::v2::registry as reg;
 use punktfunk_core::quic::{
-    AccessUpdate, AuthChallenge, BitrateChanged, CursorRenderMode, CursorShape, Hello,
-    LaunchOutcome, LinkFacts, PairChallenge, PairResult, PipelineGap, Reconfigure, Reconfigured,
-    Refused, SetBitrate,
+    AccessUpdate, AuthChallenge, BitrateChanged, Codec, CodecPreference, CursorRenderMode,
+    CursorShape, Hello, LaunchOutcome, LinkFacts, PairChallenge, PairResult, PipelineGap,
+    Reconfigure, Reconfigured, Refused, SetBitrate,
 };
 use punktfunk_core::reanchor::GateVerdict;
 use punktfunk_core::session::{MediaV2, Session};
@@ -72,8 +72,9 @@ struct Client {
     abr: Option<Box<Abr>>,
     /// The rate `Hello` asked for; `0` is Automatic.
     bitrate_kbps: u32,
-    /// The negotiated video format, for the page's `VideoDecoder.configure`.
-    codec: u8,
+    /// The negotiated video format, for the page's `VideoDecoder.configure`. `None` before the
+    /// host's answer.
+    codec: Option<Codec>,
     width: u32,
     height: u32,
     /// The size the last `Reconfigure` asked for, until the host answers it. A resize back to the
@@ -145,7 +146,7 @@ impl Client {
             session: None,
             abr: None,
             bitrate_kbps: 0,
-            codec: 0,
+            codec: None,
             width: 0,
             height: 0,
             host_caps: 0,
@@ -223,7 +224,7 @@ pub extern "C" fn pf_session_reset() {
         c.abr = None;
         c.inbox.clear();
         c.frames = 0;
-        c.codec = 0;
+        c.codec = None;
         c.decoder_accel = 0;
         c.width = 0;
         c.height = 0;
@@ -339,8 +340,8 @@ thread_local! {
     /// The page's to say, not one session's, so a reset leaves them.
     static CODECS: std::cell::Cell<u8> = const { std::cell::Cell::new(punktfunk_core::quic::CODEC_H264) };
     static HDR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The codec bit the person picked, or `0` for the host's own order.
-    static PREFERRED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// The codec the person picked, or `None` for the host's own order.
+    static PREFERRED: std::cell::Cell<Option<Codec>> = const { std::cell::Cell::new(None) };
     /// The page asks for a profile's PIN or password, so `Hello` offers the unlock.
     static PROMPTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What opens the profile the next `Hello` names. That `Hello` announces it, the answer to
@@ -391,7 +392,7 @@ pub extern "C" fn pf_session_pending() -> u32 {
 /// The codecs this browser decodes (`CODEC_*` bits), from the page's `isConfigSupported` probe
 /// less those it failed to decode, whether it presents BT.2020 PQ, and the one codec bit to ask
 /// for first (`0`: the host's order). An empty mask offers H.264: the host reads `0` as an old
-/// HEVC-only client. A preference this browser cannot decode is dropped rather than sent.
+/// HEVC-only client. A preference that is not one codec this browser decodes is dropped.
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_session_codecs(mask: u32, hdr: u32, preferred: u32) {
     use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
@@ -401,7 +402,11 @@ pub extern "C" fn pf_session_codecs(mask: u32, hdr: u32, preferred: u32) {
     };
     CODECS.with(|c| c.set(offered));
     HDR.with(|h| h.set(hdr != 0));
-    PREFERRED.with(|p| p.set(preferred as u8 & offered));
+    PREFERRED.with(|p| {
+        p.set(Codec::from_bit(
+            u8::try_from(preferred).unwrap_or(0) & offered,
+        ))
+    });
 }
 
 unsafe extern "C" {
@@ -527,7 +532,9 @@ pub unsafe extern "C" fn pf_session_hello(
             // What `VideoDecoder` said it takes; H.264 always.
             video_codecs: CODECS.with(std::cell::Cell::get),
             // A hint: the host honours it when both sides have that codec.
-            preferred_codec: PREFERRED.with(std::cell::Cell::get),
+            preferred_codec: PREFERRED
+                .with(std::cell::Cell::get)
+                .map_or(CodecPreference::None, CodecPreference::Known),
             display_hdr: None,
             // The page wears the host's pointer as its own cursor, so the host leaves it out of
             // the picture until pointer lock hands drawing back (`pf_cursor_render`).
@@ -855,7 +862,7 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
     let welcome = server.welcome;
     let cfg = welcome.session_config(Role::Client);
     crate::audio::reset();
-    c.codec = welcome.codec;
+    c.codec = Some(welcome.codec);
     c.width = welcome.mode.width;
     c.height = welcome.mode.height;
     c.host_caps = welcome.host_caps;
@@ -890,7 +897,9 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
             unsafe { video_config(c) };
             println!(
                 "punktfunk-web: session live, codec {} at {}x{}",
-                c.codec, c.width, c.height
+                welcome.codec.as_str(),
+                c.width,
+                c.height
             );
         }
         Err(e) => {
@@ -926,8 +935,7 @@ pub extern "C" fn pf_session_pump() -> u32 {
             abr,
             ..
         } = &mut *c;
-        let codec = *codec;
-        let Some(session) = session.as_mut() else {
+        let (Some(codec), Some(session)) = (*codec, session.as_mut()) else {
             return 0;
         };
         let mut delivered = 0;
@@ -1139,7 +1147,7 @@ pub extern "C" fn pf_hud_drain(skipped: u32) {
         let mut snap = c.hud.drain(&counters);
         snap.auto_rate = c.bitrate_kbps == 0;
         (snap.width, snap.height, snap.refresh_hz) = (c.width, c.height, c.fps);
-        snap.codec = hud::codec_label(c.codec).into();
+        snap.codec = c.codec.map_or("", Codec::label).into();
         snap.decoder = match c.decoder_accel {
             1 => "WebCodecs, hardware",
             2 => "WebCodecs, software",
@@ -1221,7 +1229,7 @@ unsafe fn video_config(c: &Client) {
     // SAFETY: plain integers to a JavaScript function that returns before this does.
     unsafe {
         pf_video_config(
-            u32::from(c.codec),
+            u32::from(c.codec.map_or(0, Codec::bit)),
             c.width,
             c.height,
             u32::from(c.depth),
