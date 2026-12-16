@@ -641,6 +641,12 @@ const OWN_KIND = new Map<number, string>([
   [0x28de_1303, "steamcontroller2"],
   [0x28de_1304, "steamcontroller2puck"],
   [0x28de_1305, "steamcontroller2puck"],
+  // Nintendo: a Joy-Con pair, the Switch 2 Pro and GameCube controllers. The Joy-Con charging
+  // grip, 200E, is left to the rules in `padKind`.
+  [0x057e_2008, "joyconpair"],
+  [0x057e_2068, "joyconpair"],
+  [0x057e_2069, "switch2pro"],
+  [0x057e_2073, "switch2gamecube"],
 ]);
 
 /** The wire byte core gives the pad kind `name`, which `_pf_gamepad_arrival` and the console's
