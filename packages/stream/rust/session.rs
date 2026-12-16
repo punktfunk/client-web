@@ -705,7 +705,8 @@ pub unsafe extern "C" fn pf_uni_recv(ptr: *const u8, len: u32) {
     }
 }
 
-/// One frame from the host. A type this page does not read is skipped.
+/// One frame from the host. A type with no arm here is skipped: `vocabulary::NOT_READ` gives
+/// the reason for each one a host may send.
 fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
     match ty {
         // `CODECS` is what this dial's `Hello` offered.

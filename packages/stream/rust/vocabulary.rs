@@ -1,8 +1,11 @@
 //! Core's wire vocabulary as the page reads it. The page compares a close by core's token, never
 //! by its number, and words a refusal by the message `reject_<token>`. It names a pad's kind by
-//! core's name, and core gives the byte the wire carries.
+//! core's name, and core gives the byte the wire carries. Each frame a host may send that the
+//! page skips is listed in [`NOT_READ`].
 
 use punktfunk_core::config::GamepadPref;
+#[cfg(test)]
+use punktfunk_core::quic::v2::registry as reg;
 use punktfunk_core::quic::{PATH_SHRANK_CLOSE_CODE, QUIT_CLOSE_CODE};
 use punktfunk_core::reject::RejectReason;
 
@@ -57,9 +60,43 @@ pub unsafe extern "C" fn pf_pad_kind(ptr: *const u8, len: u32) -> u32 {
     u32::from(pad_byte(std::str::from_utf8(name).unwrap_or_default()))
 }
 
+/// The frames a host may send a client that `session::on_frame` skips, each under its reason.
+/// Only the test reads it: the dispatch skips a frame by having no arm for it.
+#[cfg(test)]
+const NOT_READ: &[u64] = &[
+    // Sent to a client certificate, and the page has none.
+    reg::MSG_ROLLOVER,
+    // The `ServerHello` carries the first; later ones follow features the page does not offer.
+    reg::MSG_STREAM_CONFIG,
+    // Sent only under `FEATURE_AUDIO_EPOCH`, which the page does not offer.
+    reg::MSG_AUDIO_CONFIG,
+    // Sent only under `FEATURE_SCREENS`: the page shows one screen.
+    reg::MSG_SCREEN_LAYOUT,
+    // The answer to a probe request, which the page never sends.
+    reg::MSG_PROBE_RESULT,
+    // The page has no line for a session the host muted.
+    reg::MSG_AUDIO_STATE,
+    // The page does not say which player a pad is.
+    reg::MSG_PAD_SLOTS,
+    // The host changes the shard size only on its UDP plane, never over WebTransport.
+    reg::MSG_SHARD_PAYLOAD_CHANGED,
+    // The answer to a clock probe, which the page never sends.
+    reg::MSG_CLOCK_ECHO,
+    // The page has no start line yet.
+    reg::MSG_START_STATUS,
+    // The page never turns the shared clipboard on.
+    reg::MSG_CLIP_STATE,
+    reg::MSG_CLIP_OFFER,
+    reg::MSG_CLIP_FETCH,
+    reg::MSG_CLIP_FETCH_HDR,
+    // Sent only under `FEATURE_PAD_WRITES`, which the page does not offer.
+    reg::MSG_PAD_FEATURE,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reg::{frames_read_in, Reader, FRAMES};
 
     #[test]
     fn every_close_core_names_reads_as_its_token() {
@@ -88,5 +125,21 @@ mod tests {
             assert_eq!(pad_byte(name), byte, "{name}");
         }
         assert_eq!(pad_byte("a pad from a newer page"), 1, "Xbox 360");
+    }
+
+    /// Every frame core's table says a client reads is read by the page's dispatch or listed in
+    /// [`NOT_READ`], and none is both.
+    #[test]
+    fn the_page_reads_or_lists_every_frame_a_host_sends() {
+        let read = frames_read_in(include_str!("session.rs"));
+        for &(name, ty, _, reader) in FRAMES {
+            let skipped = NOT_READ.contains(&ty);
+            assert!(!(read.contains(&ty) && skipped), "{name}: read and listed");
+            assert_eq!(
+                read.contains(&ty) || skipped,
+                matches!(reader, Reader::Client | Reader::Both),
+                "{name}: the table says {reader:?}"
+            );
+        }
     }
 }
