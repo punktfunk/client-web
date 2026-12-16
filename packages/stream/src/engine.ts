@@ -19,7 +19,7 @@ import type { PunktfunkModule } from "./emscripten.ts";
 import { DeviceRefused, fingerprintOf, Host, type LibraryEntry, VersionSkew } from "./host.ts";
 import * as pf from "./pf-connect.ts";
 import { type Decodable, decodableCodecs, decodeSupported, hdrDisplay, planeBackend, VideoPipe, webgpuUsable } from "./video.ts";
-import { InputPipe, playRumble } from "./input.ts";
+import { InputPipe, padByte, playRumble } from "./input.ts";
 import { type Action, type Device, resolve, Shortcuts } from "./shortcuts.ts";
 import { AudioPipe, type AudioSnapshot, opusHead, playableChannels } from "./audio.ts";
 import { MicPipe, type MicState } from "./mic.ts";
@@ -1112,6 +1112,8 @@ export class Engine {
      *  the idle frame cap. For a cost sweep, which prices each; all `false` puts them back. */
     leaveOut: (blur: boolean, motion: boolean, cap = false): void =>
       this.mod._pf_console_leave_out((blur ? 1 : 0) | (motion ? 2 : 0) | (cap ? 4 : 0)),
+    /** The wire byte for core's pad kind `name` (`padKind`), which the pads' `pref` takes. */
+    padPref: (name: string): number => padByte(this.mod, name),
     /** One model update; `kind` is a `CONSOLE_PUSH` value. */
     push: (kind: number, value: unknown): void =>
       withStr(this.mod, [JSON.stringify(value ?? null)], (p, n) => this.mod._pf_console_push(kind, p, n)),

@@ -152,7 +152,10 @@ export interface PunktfunkModule {
   _pf_input(kind: number, code: number, x: number, y: number, flags: number): void;
   /** The whole pad; Rust sends what changed. Sticks −32768..32767 with +y = up, triggers 0..255. */
   _pf_gamepad(pad: number, buttons: number, lsX: number, lsY: number, rsX: number, rsY: number, lt: number, rt: number): void;
+  /** A pad appeared; `kind` is `_pf_pad_kind`'s byte. */
   _pf_gamepad_arrival(pad: number, kind: number): void;
+  /** The wire byte for core's pad kind name at `ptr`; Xbox 360's for a name core does not know. */
+  _pf_pad_kind(ptr: number, len: number): number;
   _pf_gamepad_remove(pad: number): void;
 
   // --- the datagram ring -------------------------------------------------------------------

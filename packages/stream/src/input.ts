@@ -562,7 +562,7 @@ export class InputPipe {
   private arrive(g: Gamepad): void {
     if (this.padState.has(g.index) || g.mapping !== "standard") return;
     this.padState.set(g.index, { engine: new Engine(this.opts.shortcuts?.bindings ?? [], "pad"), physical: 0, host: 0 });
-    this.mod._pf_gamepad_arrival(g.index, padKind(g.id));
+    this.mod._pf_gamepad_arrival(g.index, padByte(this.mod, padKind(g.id)));
   }
 
   /** The host drops a removed pad whole, so nothing its shortcuts held needs lifting. */
@@ -596,25 +596,37 @@ export class InputPipe {
 }
 
 /**
- * The `GamepadPref` wire byte for a pad, by the rules the native clients use: the vendor and
- * product where the browser gives them (Chromium and Firefox put them in the id), else the name
- * (Safari gives only that). Unknown pads get Xbox 360, which every game reads.
+ * The kind the host builds a pad as, by core's name for it (`GamepadPref::as_str`), by the rules
+ * the native clients use: the vendor and product where the browser gives them (Chromium and
+ * Firefox put them in the id), else the name (Safari gives only that). Unknown pads get Xbox 360,
+ * which every game reads.
  */
-export function padKind(id: string): number {
+export function padKind(id: string): string {
   const ids = /Vendor: ([0-9a-f]{4}) Product: ([0-9a-f]{4})/i.exec(id) ?? /^([0-9a-f]{1,4})-([0-9a-f]{1,4})-/i.exec(id);
   const vid = ids ? parseInt(ids[1]!, 16) : -1;
   const pid = ids ? parseInt(ids[2]!, 16) : -1;
   const name = id.toLowerCase();
-  if ((vid === 0x054c && pid === 0x0df2) || name.includes("dualsense edge")) return PAD_KIND.DUALSENSE_EDGE;
-  if ((vid === 0x054c && pid === 0x0ce6) || name.includes("dualsense")) return PAD_KIND.DUALSENSE;
-  if ((vid === 0x054c && [0x05c4, 0x09cc, 0x0ba0].includes(pid)) || name.includes("dualshock")) return PAD_KIND.DUALSHOCK4;
-  if (vid === 0x28de && pid === 0x1205) return PAD_KIND.STEAM_DECK;
-  if (vid === 0x28de && [0x1102, 0x1142].includes(pid)) return PAD_KIND.STEAM_CONTROLLER;
-  if ((vid === 0x057e && [0x2009, 0x200e].includes(pid)) || name.includes("pro controller")) return PAD_KIND.SWITCH_PRO;
+  if ((vid === 0x054c && pid === 0x0df2) || name.includes("dualsense edge")) return "dualsenseedge";
+  if ((vid === 0x054c && pid === 0x0ce6) || name.includes("dualsense")) return "dualsense";
+  if ((vid === 0x054c && [0x05c4, 0x09cc, 0x0ba0].includes(pid)) || name.includes("dualshock")) return "dualshock4";
+  if (vid === 0x28de && pid === 0x1205) return "steamdeck";
+  if (vid === 0x28de && [0x1102, 0x1142].includes(pid)) return "steamcontroller";
+  if ((vid === 0x057e && [0x2009, 0x200e].includes(pid)) || name.includes("pro controller")) return "switchpro";
   if (vid === 0x045e ? ![0x028e, 0x028f, 0x0719].includes(pid) : name.includes("xbox") && !name.includes("360")) {
-    return PAD_KIND.XBOX_ONE;
+    return "xboxone";
   }
-  return PAD_KIND.XBOX_360;
+  return "xbox360";
+}
+
+/** The wire byte core gives the pad kind `name`, which `_pf_gamepad_arrival` and the console's
+ *  `pref` take; Xbox 360 for a name core does not know. */
+export function padByte(mod: PunktfunkModule, name: string): number {
+  const p = mod.stringToNewUTF8(name);
+  try {
+    return mod._pf_pad_kind(p, new TextEncoder().encode(name).length);
+  } finally {
+    mod._free(p);
+  }
 }
 
 /** The slice of `GamepadHapticActuator` this uses; `effects` is not in every DOM lib yet. */
@@ -657,15 +669,3 @@ export function playRumble(
     })
     .catch(() => {});
 }
-
-/** `punktfunk_core::config::GamepadPref::to_u8`. */
-const PAD_KIND = {
-  XBOX_360: 1,
-  DUALSENSE: 2,
-  XBOX_ONE: 3,
-  DUALSHOCK4: 4,
-  STEAM_CONTROLLER: 5,
-  STEAM_DECK: 6,
-  DUALSENSE_EDGE: 7,
-  SWITCH_PRO: 8,
-} as const;
