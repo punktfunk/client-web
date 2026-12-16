@@ -5,6 +5,7 @@
 // same address, so a fixture is the only way to look at them on demand.
 
 import { DEFAULTS, type LibraryEntry } from "@punktfunk/stream";
+import { m } from "../paraglide/messages.js";
 import type { HostCard, Screen } from "./types.ts";
 
 /** A poster, as a data URI. Real art is a fetch through the credential; the grid only needs
@@ -137,10 +138,11 @@ export const SCREENS = {
   },
   "settings": { kind: "settings", values: DEFAULTS, streaming: false },
   "settings-streaming": { kind: "settings", values: DEFAULTS, streaming: true },
+  // The screen app.ts shows when a host does not answer.
   "error": {
     kind: "error",
-    head: "No answer",
-    text: "Nothing responded at 192.168.1.99:47990. Check the address, and that the host is running.",
+    head: m.browser_no_answer_title(),
+    text: m.error_host_timeout(),
     retry: true,
   },
 } satisfies Record<string, Screen>;
