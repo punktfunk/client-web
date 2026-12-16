@@ -824,8 +824,7 @@ export class ConsoleUi implements Ui {
         this.pushLibrary(CONSOLE_PUSH.LIBRARY_GAMES, "games", s.entries.map((e) => game(e, s.running)));
         this.pushLibrary(CONSOLE_PUSH.LIBRARY_PHASE, "phase", "Ready");
       }
-      const running = s.entries.find((e) => e.title === s.running);
-      c.push(CONSOLE_PUSH.LIBRARY_RUNNING, running ? [{ app_id: running.id, title: running.title, state: "running" }] : []);
+      this.refreshRunning(origin);
     }
     for (const [id, url] of s.art) {
       if (this.artSent.has(id)) continue;
@@ -1194,7 +1193,7 @@ export class ConsoleUi implements Ui {
     this.engine.console.push(CONSOLE_PUSH.HIDDEN, { fp_hex: fp, profile, answer });
   }
 
-  /** What the host runs, as the console's launch hold and Resume badge read it. Unanswered,
+  /** What the host runs, as the console's launch hold, Running badge and Resume read it. Unanswered,
    *  the hold gives up after 15 s and covers the stream with a failure. */
   private refreshRunning(origin: string): void {
     const api = this.hostApi;
@@ -1210,6 +1209,7 @@ export class ConsoleUi implements Ui {
             state: g.state,
             awaiting_window: !!g.awaiting_window,
             endable: !!g.endable,
+            plane: g.plane,
           })),
         ),
       )

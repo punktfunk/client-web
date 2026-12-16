@@ -1,11 +1,12 @@
 // The Library tab: one host's titles at a time — a shelf — as the macOS client lays them out.
-// A row of every paired host's desktop first, then the shelf's posters with a search that filters
-// as it is typed, and arrow keys between tiles: a grid someone can only tab through one tile at a
-// time is not really a grid. The shelf's titles as last read stay up while its host reconnects.
+// The title this device left running leads, then a row of every paired host's desktop, then the
+// shelf's posters with a search that filters as it is typed. The arrow keys walk between tiles: a
+// grid someone can only tab through one tile at a time is not really a grid. The shelf's titles
+// as last read stay up while its host reconnects.
 
 import { type LibraryEntry, tileMeta } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
-import { CircleX, EyeOff, Monitor, Play, Search, Server } from "lucide-react";
+import { CircleX, EyeOff, Monitor, Search, Server } from "lucide-react";
 import { motion } from "motion/react";
 import { type JSX, type KeyboardEvent, useRef, useState } from "react";
 import { ROW, ROW_GAP, Stagger, staggerProps } from "@/components/stagger";
@@ -44,6 +45,7 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
   const origin = screen.origin;
   const q = query.trim().toLowerCase();
   const shown = q ? screen.entries.filter((e) => e.title.toLowerCase().includes(q)) : screen.entries;
+  const resume = shown.filter((e) => e.id === screen.resume?.id);
   const sub = screen.running
     ? m.browser_lib_running_now({ title: screen.running })
     : screen.entries.length
@@ -62,12 +64,6 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
         }
         sub={sub}
       >
-        {screen.resume && (
-          <Button size="sm" onClick={() => actions.play(screen.resume)}>
-            <Play className="size-4" />
-            {m.lib_resume_title({ title: screen.resume.title })}
-          </Button>
-        )}
         {screen.endable && screen.running && <EndGame onEnd={() => actions.endGame()} />}
         {screen.hide && (
           <Button size="sm" variant="ghost" onClick={() => actions.openHidden(true)}>
@@ -85,6 +81,13 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
       {screen.notice && <p role="status" className="text-sm text-muted-foreground">{screen.notice}</p>}
 
       {screen.shelves.length > 1 && <ShelfSwitcher shelves={screen.shelves} current={origin} actions={actions} />}
+
+      {resume.length > 0 && (
+        <section aria-label={m.lib_badge_running()} className="flex flex-col gap-3">
+          <h2 className="text-xs font-medium text-muted-foreground">{m.lib_badge_running()}</h2>
+          <Grid entries={resume} screen={screen} actions={actions} />
+        </section>
+      )}
 
       <section aria-label={m.lib_section_desktops()} className="flex flex-col gap-3">
         <h2 className="text-xs font-medium text-muted-foreground">{m.lib_section_desktops()}</h2>

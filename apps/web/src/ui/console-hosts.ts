@@ -34,6 +34,7 @@ export function hostRow(h: HostCard, fp: string | undefined, screens: ScreenTarg
     bound_preset: null,
     profile: h.profile ?? null,
     screens,
+    resume: h.resume ? { id: h.resume.id, title: h.resume.title } : null,
   };
 }
 
