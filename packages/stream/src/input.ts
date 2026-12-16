@@ -612,7 +612,7 @@ export function padKind(id: string): string {
   if ((vid === 0x054c && pid === 0x0ce6) || name.includes("dualsense")) return "dualsense";
   if ((vid === 0x054c && [0x05c4, 0x09cc, 0x0ba0].includes(pid)) || name.includes("dualshock")) return "dualshock4";
   if (vid === 0x28de && pid === 0x1205) return "steamdeck";
-  if (vid === 0x28de && [0x1102, 0x1142].includes(pid)) return "steamcontroller";
+  if (vid === 0x28de && [0x1102, 0x1142, 0x1105, 0x1106].includes(pid)) return "steamcontroller";
   if ((vid === 0x057e && [0x2009, 0x200e].includes(pid)) || name.includes("pro controller")) return "switchpro";
   if (vid === 0x045e ? ![0x028e, 0x028f, 0x0719].includes(pid) : name.includes("xbox") && !name.includes("360")) {
     return "xboxone";
