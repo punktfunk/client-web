@@ -633,6 +633,9 @@ const OWN_KIND = new Map<number, string>([
   [0x2dc8_6003, "8bitdopro2"],
   [0x2dc8_6006, "8bitdopro2"],
   [0x2dc8_6009, "8bitdopro3"],
+  // HORIPAD for Steam.
+  [0x0f0d_0196, "horipadsteam"],
+  [0x0f0d_01ab, "horipadsteam"],
 ]);
 
 /** The wire byte core gives the pad kind `name`, which `_pf_gamepad_arrival` and the console's
