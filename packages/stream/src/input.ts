@@ -628,6 +628,11 @@ const OWN_KIND = new Map<number, string>([
   [0x045e_0b00, "xboxelite"],
   [0x045e_0b05, "xboxelite"],
   [0x045e_0b22, "xboxelite"],
+  // 8BitDo in its own mode; its X-input mode, 310B, stays Xbox 360.
+  [0x2dc8_6012, "8bitdoultimate2"],
+  [0x2dc8_6003, "8bitdopro2"],
+  [0x2dc8_6006, "8bitdopro2"],
+  [0x2dc8_6009, "8bitdopro3"],
 ]);
 
 /** The wire byte core gives the pad kind `name`, which `_pf_gamepad_arrival` and the console's
