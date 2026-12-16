@@ -82,13 +82,37 @@ const PLANE = {
   }),
 };
 
+/** Core's tokens for the close codes these tests use, as `_pf_close_token_*` hand them over. */
+const TOKENS: Record<number, string> = {
+  0x42: "busy",
+  0x51: "quit",
+  0x60: "not-armed",
+  0x64: "denied",
+  0x68: "setup-failed",
+  0x69: "access-expired",
+  0x6f: "seat-unavailable",
+  0x73: "path-shrank",
+  0x74: "profile-locked",
+  0x75: "pair-again",
+};
+/** The fake heap: what `_pf_device_fingerprint_hex` leaves at the one address `_malloc` hands
+ *  out, then each token, at the offset `TOKEN_AT` keeps for its code. */
+const HEAP = [...new TextEncoder().encode("4f2a91c307bed512".padEnd(64, "0"))];
+const TOKEN_AT = new Map<number, [number, number]>();
+for (const [code, token] of Object.entries(TOKENS)) {
+  TOKEN_AT.set(Number(code), [HEAP.length, token.length]);
+  HEAP.push(...new TextEncoder().encode(token));
+}
+
 /** An engine sitting in `kind` for `origin`, and the wasm exports it has called since. With
  *  `bridge`, the target offers the page server's WebSocket route. */
 function engineIn(kind: "needs-pairing" | "ready", bridge?: string, origin = ORIGIN) {
   const calls: string[] = [];
   const base: Record<string, unknown> = {
-    // What `_pf_device_fingerprint_hex` leaves at the one address `_malloc` hands out.
-    HEAPU8: new TextEncoder().encode("4f2a91c307bed512".padEnd(64, "0")),
+    HEAPU8: Uint8Array.from(HEAP),
+    _pf_close_token_ptr: (code: number) => TOKEN_AT.get(code)?.[0] ?? 0,
+    _pf_close_token_len: (code: number) => TOKEN_AT.get(code)?.[1] ?? 0,
+    _pf_quit_close_code: () => 0x51,
     stringToNewUTF8: () => 0,
     _malloc: () => 0,
     _free: () => {},
@@ -382,6 +406,15 @@ test("a close with no words names no code", () => {
     engine.startStream({ width: 1280, height: 720 });
     close(mod, code);
     assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english(said) }, `code ${code}`);
+  }
+});
+
+test("a close the host sends by code alone reads in core's sentence for it", () => {
+  for (const [code, id] of [[0x42, "reject_busy"], [0x75, "reject_pair_again"], [0x68, "reject_setup_failed"]] as const) {
+    const { engine, mod } = engineIn("ready");
+    engine.startStream({ width: 1280, height: 720 });
+    close(mod, code);
+    assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: english(id) }, `code ${code}`);
   }
 });
 

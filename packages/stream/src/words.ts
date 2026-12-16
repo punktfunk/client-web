@@ -65,13 +65,6 @@ export interface Words {
   reject_host_power(): string;
   reject_access_expired(): string;
   reject_approval_timeout(): string;
-  reject_not_armed(): string;
-  reject_bound_other(): string;
-  reject_rate_limited(): string;
-  reject_identity_required(): string;
-  reject_denied(): string;
-  reject_superseded(): string;
-  reject_wire_version(): string;
   ended_lost(): string;
   ended_closed(): string;
   ended_no_codec(p: { codec: string }): string;

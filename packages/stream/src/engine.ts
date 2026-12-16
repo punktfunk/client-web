@@ -33,7 +33,7 @@ import { type Feed, wasmFeed } from "./carrier/feed.ts";
 import { WtCarrier } from "./carrier/wt.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { passFor, TooMany } from "./pass.ts";
-import { hostSaid, words } from "./words.ts";
+import { hostSaid, hostWord, words } from "./words.ts";
 import { Redial } from "./session-end.ts";
 
 export type { AudioSnapshot, AudioState } from "./audio.ts";
@@ -45,27 +45,26 @@ export { type HostTarget, type KnownHost, type Plane, type Reach, hosts, originO
 /** `pf_cred_phase` and `pf_session_phase`, named. Kept beside the exports they mirror. */
 const CRED = { EMPTY: 0, READY: 1, NEEDS_SIGNATURE: 2, PAIRING: 3, PAIRED: 4, FAILED: 5 } as const;
 const SESSION = { IDLE: 0, OFFERED: 1, LIVE: 2, FAILED: 3 } as const;
-/** The host's application close codes this engine reads (`punktfunk_core::reject`). */
-const CLOSE = { QUIT: 0x51, PAIR_DENIED: 0x64, ACCESS_EXPIRED: 0x69, HOST_POWER: 0x6b, PATH_SHRANK: 0x73, PROFILE_LOCKED: 0x74 } as const;
-/** Where the stream plays was refused: an unknown profile, no seat, a seat taken or not up, a
- *  profile that wants its unlock. The host decides these only after it admitted the device. */
-const PLACEMENT_REFUSED = new Set<number>([0x6c, 0x6d, 0x6e, 0x6f, CLOSE.PROFILE_LOCKED]);
-/** The pairing gate's refusals, by close code. The host sends the code alone and leaves the
- *  sentence to the client. */
-const PAIR_REFUSED: Readonly<Record<number, () => string>> = {
-  0x60: () => words.reject_not_armed(),
-  0x61: () => words.reject_bound_other(),
-  0x62: () => words.reject_rate_limited(),
-  0x63: () => words.reject_identity_required(),
-  0x64: () => words.reject_denied(),
-  0x65: () => words.reject_approval_timeout(),
-  0x66: () => words.reject_superseded(),
-  0x67: () => words.reject_wire_version(),
-};
+/** Where the stream plays was refused, by core's close token: an unknown profile, no seat, a
+ *  seat taken or not up, a profile that wants its unlock. The host decides these only after it
+ *  admitted the device. */
+const PLACEMENT_REFUSED = new Set(["profile-unknown", "no-seat", "seat-occupied", "seat-unavailable", "profile-locked"]);
+/** The pairing gate's refusals, by core's close token. The host sends the code alone and leaves
+ *  the sentence to the client. */
+const PAIR_REFUSED = new Set([
+  "not-armed",
+  "bound-other",
+  "rate-limited",
+  "identity-required",
+  "denied",
+  "approval-timeout",
+  "superseded",
+  "wire-version",
+]);
 /** A carrier that never opened: no host was heard at all. */
 const NEVER_OPENED = -2;
 /** A close core reads as a lost link: the carrier failing, or a path too small for the stream. */
-const lostLink = (code: number): boolean => code < 0 || code === CLOSE.PATH_SHRANK;
+const lostLink = (code: number, token: string): boolean => code < 0 || token === "path-shrank";
 /** WebTransport, or a WebSocket through the page server's bridge. */
 type CarrierKind = "wt" | "ws";
 /** The carrier that last opened for each origin, for the page's lifetime: a reconnect or a door's
@@ -1045,7 +1044,7 @@ export class Engine {
    */
   disconnect(quit = false): void {
     // Closed here for the code: `reset` closes with 0.
-    this.mod._pf_wt_close?.(quit ? CLOSE.QUIT : 0);
+    this.mod._pf_wt_close?.(quit ? this.mod._pf_quit_close_code() : 0);
     this.pendingPin = null;
     this.pendingKnock = null;
     this.reset();
@@ -1064,7 +1063,7 @@ export class Engine {
     this.pendingStream = null;
     // `ready` before the close, so the close it answers with finds nothing left to report.
     this.set({ kind: "ready", origin, host });
-    this.mod._pf_wt_close?.(quit ? CLOSE.QUIT : 0);
+    this.mod._pf_wt_close?.(quit ? this.mod._pf_quit_close_code() : 0);
   }
 
   /** The management API of the host this engine is with, a live stream included: `ready`
@@ -1422,12 +1421,13 @@ export class Engine {
   /**
    * The host is closing, or has. Reaches here twice for one close — `Refused` on the control
    * plane first, then the transport's own close — and the first one settles the state: the
-   * second finds it already in a terminal kind and leaves it. A pairing ends in its ceremony's
-   * verdict, else refused. A request for access ends refused unless the host said `Pending`
-   * first. A lost link on a stream, or on its redial, dials the stream again while the redial
-   * budget lasts, and ends as lost after. Any other stream ends in the host's sentence, else as
-   * closed. A dial that never opened names the port to check, or the page's server for the
-   * bridge. A close in `idle` is this engine's own `disconnect`.
+   * second finds it already in a terminal kind and leaves it. The close is read by core's token
+   * for its code. A pairing ends in its ceremony's verdict, else refused. A request for access
+   * ends refused unless the host said `Pending` first. A lost link on a stream, or on its redial,
+   * dials the stream again while the redial budget lasts, and ends as lost after. Any other stream
+   * ends in the host's sentence, else core's for the token, else as closed. A dial that never
+   * opened names the port to check, or the page's server for the bridge. A close in `idle` is
+   * this engine's own `disconnect`.
    */
   private onClosed(code: number, reason: string): void {
     const origin = this.origin;
@@ -1435,10 +1435,12 @@ export class Engine {
     if (!origin || s.kind === "idle") return;
     // The bridge failed here: the next dial tries WebTransport first again.
     if (code < 0 && this.carrierKind === "ws") carrierHint.delete(origin);
-    // The host's sentence, else the page's own for a pairing refusal it sent by code alone.
-    const said = reason.trim() || PAIR_REFUSED[code]?.() || "";
+    const token = this.closeToken(code);
+    const heard = reason.trim();
+    // The host's sentence, else core's message for the token: the host sends most codes alone.
+    const said = heard || (token ? hostWord(`reject_${token.replaceAll("-", "_")}`, null, "") : "");
     if (code === NEVER_OPENED && this.fallback) return this.fallback();
-    if (lostLink(code) && (s.kind === "streaming" || (s.kind === "starting" && s.lost))) {
+    if (lostLink(code, token) && (s.kind === "streaming" || (s.kind === "starting" && s.lost))) {
       if (this.redialLost()) return;
       this.stopSession();
       return this.set({ kind: "error", origin, message: words.ended_lost() });
@@ -1461,13 +1463,13 @@ export class Engine {
         // admission: either marks a host that admitted this device. A device the host already
         // knows gets no `Pending`. Read before `stopSession` resets the count.
         const pending = (this.mod._pf_session_pending?.() ?? 0) > 0;
-        const admitted = code > 0 && !PAIR_REFUSED[code] && (pending || PLACEMENT_REFUSED.has(code));
+        const admitted = code > 0 && !PAIR_REFUSED.has(token) && (pending || PLACEMENT_REFUSED.has(token));
         this.stopSession();
         // Denied, unanswered, replaced by a newer request, or lost: the host's sentence says which.
         if (!admitted) return this.set({ kind: "pair-refused", origin, reason: said || ended(code) });
         this.pinApproved(origin);
         // Paired now, so the transport's own close that follows finds nothing to report.
-        if (PLACEMENT_REFUSED.has(code)) return this.set({ kind: "paired", origin });
+        if (PLACEMENT_REFUSED.has(token)) return this.set({ kind: "paired", origin });
         // Admitted, then turned away (busy, a setup that failed): the stream's own refusal.
         break;
       }
@@ -1482,7 +1484,7 @@ export class Engine {
         if (this.settled) return;
         this.settled = true;
         this.pairing = false;
-        return this.set({ kind: "pair-refused", origin, reason: PAIR_REFUSED[code] ? said : words.pair_failed() });
+        return this.set({ kind: "pair-refused", origin, reason: PAIR_REFUSED.has(token) ? said : words.pair_failed() });
       case "paired":
       case "pair-refused":
       case "untrusted":
@@ -1493,26 +1495,34 @@ export class Engine {
       default:
         break;
     }
-    // The management API still answers, so the prompt's dial needs no new connect.
-    if (code === CLOSE.PROFILE_LOCKED && this.host) {
+    // The management API still answers, so the prompt's dial needs no new connect. Only the
+    // host's own sentence goes with it: without one, the prompt asks for the password.
+    if (token === "profile-locked" && this.host) {
       this.stopSession();
       this.pendingStream = null;
-      return this.set({ kind: "profile-locked", origin, host: this.host, ...(said ? { said } : {}) });
+      return this.set({ kind: "profile-locked", origin, host: this.host, ...(heard ? { said: heard } : {}) });
     }
-    if (code === CLOSE.PAIR_DENIED) {
+    if (token === "denied") {
       this.set({ kind: "forgotten", origin });
       return;
     }
     // The code goes to the log a player sends, never to the screen.
     if (!said) console.warn("punktfunk: session closed", code);
     const message =
-      code === CLOSE.HOST_POWER
+      token === "host-power"
         ? words.reject_host_power()
-        : code === CLOSE.ACCESS_EXPIRED
+        : token === "access-expired"
           ? words.reject_access_expired()
           : said || ended(code);
     this.stopSession();
     this.set({ kind: "error", origin, message });
+  }
+
+  /** Core's token for close `code` (`punktfunk_core::reject`), empty for a code core does not
+   *  name. A stable id, never text a person reads. */
+  private closeToken(code: number): string {
+    const ptr = this.mod._pf_close_token_ptr(code);
+    return UTF8.decode(this.mod.HEAPU8.subarray(ptr, ptr + this.mod._pf_close_token_len(code)));
   }
 
   /** The session's pipes, its wasm state, its dial's budget and a redial still due, torn down
@@ -1583,7 +1593,7 @@ export class Engine {
     const dialling = kind === "connecting" || kind === "starting" || kind === "awaiting-approval" || (kind === "pairing" && !this.settled);
     if (dialling && this.dialBy && phase !== SESSION.LIVE && performance.now() > this.dialBy) {
       this.stopSession();
-      this.mod._pf_wt_close?.(CLOSE.QUIT);
+      this.mod._pf_wt_close?.(this.mod._pf_quit_close_code());
       const redialing = was.kind === "starting" && was.lost;
       if (redialing && this.redialLost()) return;
       return this.set(redialing ? { kind: "error", origin, message: words.ended_lost() } : { kind: "unreachable", origin });

@@ -56,3 +56,4 @@ mod session;
 mod surround;
 #[cfg(target_family = "wasm")]
 mod transport;
+mod vocabulary;

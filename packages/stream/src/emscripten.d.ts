@@ -57,6 +57,12 @@ export interface PunktfunkModule {
   // --- the transport ---------------------------------------------------------------------
   /** Close `__pfCarrier`, with the host's application close code when one is given. */
   _pf_wt_close(code?: number): void;
+  /** Where core's token for close `code` starts (`busy`, `quit`, `path-shrank`), and its byte
+   *  length: `0` for a code core does not name. A token is an id, never text a person reads. */
+  _pf_close_token_ptr(code: number): number;
+  _pf_close_token_len(code: number): number;
+  /** The close a player's quit sends: the host ends the title and drops its display at once. */
+  _pf_quit_close_code(): number;
   _pf_wt_ctl_open(): number;
   _pf_ctl_recv(ptr: number, len: number): void;
   _pf_uni_recv(ptr: number, len: number): void;
