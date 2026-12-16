@@ -1,6 +1,6 @@
 // Which pad the host builds for the one in hand, across the three ways browsers name a pad.
 // `pad-usb-id-vectors.json` is punktfunk's `clients/shared/pad-usb-id-vectors.json` at
-// 05f358e33a, with this page's answers in its `browser` column. Only that column runs here.
+// a46c840b87, with this page's answers in its `browser` column. Only that column runs here.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
