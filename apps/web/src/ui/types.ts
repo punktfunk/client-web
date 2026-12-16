@@ -59,6 +59,8 @@ export interface HostCard extends KnownHost {
   waking?: boolean;
   /** The host's screens for this device, read this visit: the card's Screen section. */
   screens?: ScreenTargets;
+  /** The title this device left running there: the card's Resume. */
+  resume?: LibraryEntry;
 }
 
 /** One card on the profile picker: its picture, else initials on the profile's accent, and what
@@ -138,7 +140,7 @@ type ScreenBody =
       running?: string;
       /** The host sheet, while it is open: the actions this device may run, and the send-log line. */
       tools?: HostTools;
-      /** That title's library entry, when it has one: streaming it picks the game back up. */
+      /** The title this device left running: streaming it goes back into the game. */
       resume?: LibraryEntry;
       /** The running title is this device's launch, so it may end it. */
       endable?: boolean;
@@ -206,6 +208,8 @@ export interface Actions {
   connect(address: string): void;
   /** Stream a known host's desktop: a host card's click, as on every other client. */
   streamDesktop(origin: string): void;
+  /** Back into the title this device left running on a host. */
+  resume(origin: string, entry: LibraryEntry): void;
   /** Show a paired host's library. */
   browse(origin: string): void;
   pair(pin: string): void;

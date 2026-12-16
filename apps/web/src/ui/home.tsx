@@ -4,7 +4,7 @@
 
 import { type ScreenPick, type ScreenTargets, screenCard, screenNote, screenRows } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
-import { LibraryBig, Link2, Monitor, MoreHorizontal, Pencil, Play, Plus, Power, Trash2, UserRound } from "lucide-react";
+import { Gamepad2, LibraryBig, Link2, Monitor, MoreHorizontal, Pencil, Play, Plus, Power, Trash2, UserRound } from "lucide-react";
 import { motion } from "motion/react";
 import { Fragment, type JSX, useState } from "react";
 import { GROUP, ROW_GAP, staggerProps } from "@/components/stagger";
@@ -126,6 +126,7 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
   const state = status(host);
   const label = labelOf(host);
   const paired = !!host.fingerprint;
+  const left = host.resume;
   const tile = tileOf(host);
   const screen = host.screens && screenCard(host.screens);
   const line = screen ? `${state.text} · ${screen}` : state.text;
@@ -194,6 +195,12 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
           </Button>
         </MenuTrigger>
         <MenuContent className="max-w-80">
+          {left && host.reach === "ok" && (
+            <MenuItem onSelect={() => actions.resume(host.origin, left)}>
+              <Gamepad2 />
+              {m.lib_resume_title({ title: left.title })}
+            </MenuItem>
+          )}
           <MenuItem onSelect={() => actions.streamDesktop(host.origin)}>
             <Play />
             {m.browser_hostcard_stream_desktop()}

@@ -71,6 +71,8 @@ export interface ConsoleHostRow {
   pin: null;
   bound_preset: null;
   running?: string;
+  /** The title this device left running there: the host menu's Resume. */
+  resume?: { id: string; title: string } | null;
   /** The pick saved for this host; the console applies it only while `remember` is set. */
   profile?: ProfilePick | null;
   /** `GET /display/targets` as the host sent it: the card's Screen section. `null` hides it. */

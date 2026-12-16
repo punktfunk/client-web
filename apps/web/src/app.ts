@@ -64,6 +64,7 @@ import { getLocale } from "./paraglide/runtime.js";
 import { apiText } from "./words.ts";
 import { ConsoleUi } from "./ui/console.ts";
 import { noop, WebShell } from "./ui/shell.tsx";
+import { type Live, liveGame } from "./running.ts";
 import type { HostCard, HostTools, ProfileCard, Screen, Tab, Ui } from "./ui/types.ts";
 
 /** How long a reachability probe is believed. Long enough that returning to the home screen
@@ -147,11 +148,8 @@ class App {
   /** Where each title hidden this visit sat on the shelf, so Undo puts it back there. */
   private readonly hidAt = new Map<string, number>();
   private tools: HostTools | null = null;
-  private running: string | undefined;
-  /** The running title's library id, which is what `Resume` launches. */
-  private runningId: string | undefined;
-  /** The running title is this device's launch, which End game may end. */
-  private runningEndable = false;
+  /** What the shelf's host has up, as last polled. */
+  private live: Live | undefined;
   /** What the host said when End game last ran from the library, until the next stream. */
   private endNotice: string | undefined;
   /** The title this device launched that the live stream plays, asked for when the menu opens. */
@@ -230,6 +228,7 @@ class App {
         void engine.connect(this.targetOf(address));
       },
       streamDesktop: (origin) => this.play(undefined, origin),
+      resume: (origin, entry) => this.play(entry, origin),
       browse: (origin) => this.openShelf(origin),
       navigate: (tab) => this.navigate(tab),
       pair: (pin) => engine.pair(pin),
@@ -599,7 +598,8 @@ class App {
   }
 
   /** Every host this page knows: the server's first, under the name it gives them; then the ones
-   *  typed here. Each with what a probe last said about it, and its screens once read. */
+   *  typed here. Each with what a probe last said about it, its screens once read, and the title
+   *  this device left running there, which only the open shelf's host is asked for. */
   private cards(): HostCard[] {
     const known = new Map(this.engine.knownHosts().map((h) => [h.origin, h]));
     const listed: HostCard[] = [
@@ -615,7 +615,8 @@ class App {
     return listed.map((h) => {
       const seen = this.reachCache.get(h.origin);
       const screens = this.screens.get(h.origin)?.targets;
-      return { ...h, ...(seen ? { reach: seen.reach } : {}), ...(screens ? { screens } : {}) };
+      const left = h.origin === this.libraryFor ? this.resumable() : {};
+      return { ...h, ...(seen ? { reach: seen.reach } : {}), ...(screens ? { screens } : {}), ...left };
     });
   }
 
@@ -1047,13 +1048,8 @@ class App {
         const st = await now.host.status();
         // Another shelf took the poll while this one was out: its answer is not news here.
         if (this.pollingFor !== s.origin) return;
-        // Anything not exited is up, as on every client; this device's own launch leads.
-        const up = st.games.filter((g) => g.state !== "exited");
-        const live = up.find((g) => g.endable && g.app_id) ?? up[0];
-        this.running = live?.title;
-        this.runningId = live?.app_id ?? undefined;
-        this.runningEndable = !!live?.endable && !!live.app_id;
-        this.redrawLibrary();
+        this.live = liveGame(st.games);
+        this.redrawLists();
       } catch {
         // A failed poll is not news; the next one will say.
       }
@@ -1082,10 +1078,10 @@ class App {
       busy: this.quiet || (connected && (!mine || this.libraryLoading)),
       ...(origin ? { host: this.nameOf(origin) } : {}),
       ...(!connected && !this.quiet ? { offline: true } : {}),
-      ...(mine && this.running ? { running: this.running } : {}),
+      ...(mine && this.live ? { running: this.live.title } : {}),
       ...(connected && this.tools ? { tools: this.tools } : {}),
       ...(mine ? this.resumable() : {}),
-      ...(mine && connected && this.running && this.runningEndable ? { endable: true } : {}),
+      ...(mine && connected && this.live?.endable ? { endable: true } : {}),
       ...(mine && this.endNotice ? { notice: this.endNotice } : {}),
       ...(mine && this.libraryError ? { error: m.browser_lib_load_failed_desktop({ why: sentence(this.libraryError) }) } : {}),
       ...(mine && connected && this.hideFor ? { hide: { name: this.hideFor.name } } : {}),
@@ -1184,17 +1180,13 @@ class App {
     }
     const host = this.shelfHost();
     const shelf = this.libraryFor;
-    const [id, title] = [this.runningId, this.running];
+    const { id, title } = this.live ?? {};
     if (!host || !id || !title) return;
     const outcome = await host.endGame(id);
     // Another shelf opened meanwhile: the answer is not about its titles.
     if (this.libraryFor !== shelf) return;
     this.endNotice = gameEndNotice(outcome, title);
-    if (gameGone(outcome)) {
-      this.running = undefined;
-      this.runningId = undefined;
-      this.runningEndable = false;
-    }
+    if (gameGone(outcome)) this.live = undefined;
     this.redrawLibrary();
   }
 
@@ -1212,12 +1204,9 @@ class App {
     this.render(this.engine.current);
   }
 
-  /** The running title's entry, by library id where the host gave one, else by title. */
+  /** The library entry of the title this device left running. */
   private resumable(): { resume?: LibraryEntry } {
-    if (!this.running) return {};
-    const entry =
-      this.entries.find((e) => this.runningId !== undefined && e.id === this.runningId) ??
-      this.entries.find((e) => e.title === this.running);
+    const entry = this.live?.resumable ? this.entries.find((e) => e.id === this.live?.id) : undefined;
     return entry ? { resume: entry } : {};
   }
 
@@ -1234,9 +1223,7 @@ class App {
     this.hideFor = null;
     this.hidden = null;
     this.hidAt.clear();
-    this.running = undefined;
-    this.runningId = undefined;
-    this.runningEndable = false;
+    this.live = undefined;
     this.endNotice = undefined;
     this.entries = [];
     for (const url of this.art.values()) {

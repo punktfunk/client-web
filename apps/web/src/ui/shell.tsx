@@ -80,7 +80,7 @@ export class WebShell implements Ui {
 }
 
 export const noop: Actions = {
-  connect() {}, streamDesktop() {}, browse() {}, navigate() {},
+  connect() {}, streamDesktop() {}, resume() {}, browse() {}, navigate() {},
   pair() {}, requestAccess() {}, cancelRequest() {}, retry() {}, back() {}, play() {},
   forget() {}, wake: async () => false, disconnect() {},
   openTools() {}, hostAction() {}, endGame() {}, sendLog() {},
