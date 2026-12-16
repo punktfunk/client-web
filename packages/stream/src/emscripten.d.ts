@@ -57,6 +57,12 @@ export interface PunktfunkModule {
   // --- the transport ---------------------------------------------------------------------
   /** Close `__pfCarrier`, with the host's application close code when one is given. */
   _pf_wt_close(code?: number): void;
+  /** Where core's token for close `code` starts (`busy`, `quit`, `path-shrank`), and its byte
+   *  length: `0` for a code core does not name. A token is an id, never text a person reads. */
+  _pf_close_token_ptr(code: number): number;
+  _pf_close_token_len(code: number): number;
+  /** The close a player's quit sends: the host ends the title and drops its display at once. */
+  _pf_quit_close_code(): number;
   _pf_wt_ctl_open(): number;
   _pf_ctl_recv(ptr: number, len: number): void;
   _pf_uni_recv(ptr: number, len: number): void;
@@ -146,7 +152,10 @@ export interface PunktfunkModule {
   _pf_input(kind: number, code: number, x: number, y: number, flags: number): void;
   /** The whole pad; Rust sends what changed. Sticks −32768..32767 with +y = up, triggers 0..255. */
   _pf_gamepad(pad: number, buttons: number, lsX: number, lsY: number, rsX: number, rsY: number, lt: number, rt: number): void;
+  /** A pad appeared; `kind` is `_pf_pad_kind`'s byte. */
   _pf_gamepad_arrival(pad: number, kind: number): void;
+  /** The wire byte for core's pad kind name at `ptr`; Xbox 360's for a name core does not know. */
+  _pf_pad_kind(ptr: number, len: number): number;
   _pf_gamepad_remove(pad: number): void;
 
   // --- the datagram ring -------------------------------------------------------------------

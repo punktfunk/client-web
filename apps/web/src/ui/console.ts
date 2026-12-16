@@ -667,7 +667,7 @@ export class ConsoleUi implements Ui {
   private legend(id: string | null): void {
     if (id === this.legendPad) return;
     this.legendPad = id;
-    this.engine.console.push(CONSOLE_PUSH.PADS, id === null ? {} : { pref: padKind(id) });
+    this.engine.console.push(CONSOLE_PUSH.PADS, id === null ? {} : { pref: this.engine.console.padPref(padKind(id)) });
   }
 
   // --- the model in ---------------------------------------------------------------------------

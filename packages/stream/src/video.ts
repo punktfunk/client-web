@@ -37,8 +37,9 @@ const CODEC_STRING_10: Record<number, string> = {
   [CODEC_AV1]: "av01.0.13M.10",
 };
 
-const codecString = (codec: number, depth: number): string =>
-  (depth > 8 ? CODEC_STRING_10[codec] : undefined) ?? CODEC_STRING[codec] ?? CODEC_STRING[CODEC_H264]!;
+/** The decoder's codec string, or none for a codec this page has no decoder for. */
+const codecString = (codec: number, depth: number): string | undefined =>
+  (depth > 8 ? CODEC_STRING_10[codec] : undefined) ?? CODEC_STRING[codec];
 
 /** What this browser decodes: `CODEC_*` bits, and whether every one of them past H.264 also
  *  decodes at 10 bits, which is what an HDR stream needs. */
@@ -302,11 +303,13 @@ export class VideoPipe {
    * Make the plane if there is none, then a decoder for the stream as `stats` and the `Welcome`
    * fields now describe it. A call while a plane is being made only stores its numbers: the call
    * making the plane builds for them. A plane that cannot be made is counted and tried again.
+   * A codec this page has no decoder for ends the stream.
    */
   private async configure(codec: number, width: number, height: number): Promise<void> {
     this.stats.codec = codec;
     this.stats.width = width;
     this.stats.height = height;
+    if (codecString(codec, this.depth) === undefined) return this.onUndecodable?.(codec);
     if (this.planing) return;
     if (!this.plane) {
       this.planing = true;
@@ -383,7 +386,7 @@ export class VideoPipe {
    *  host sends parameter sets inline with every key frame, which lets a browser join mid-stream. */
   private config(hardwareAcceleration: HardwareAcceleration): VideoDecoderConfig {
     return {
-      codec: codecString(this.stats.codec, this.depth),
+      codec: codecString(this.stats.codec, this.depth) ?? "",
       codedWidth: this.stats.width,
       codedHeight: this.stats.height,
       optimizeForLatency: true,

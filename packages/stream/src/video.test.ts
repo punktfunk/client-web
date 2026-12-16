@@ -111,6 +111,17 @@ test("a stream the browser cannot decode ends, and the pipe still closes", async
   assert.doesNotThrow(() => pipe.close());
 });
 
+test("a codec the page has no decoder for ends the stream without a decoder", async () => {
+  browser = { decodes: () => true };
+  const { pipe, mod, refused } = stream();
+  await settle();
+  mod.__pfOnVideoConfig!(8, 1920, 1080, 8, false, false);
+  await settle();
+  assert.deepEqual(refused, [8], "the pipe names the codec");
+  assert.equal(decoders.length, 1, "no decoder is built for it");
+  pipe.close();
+});
+
 test("a browser that claims what it then refuses moves down to software, then gives up", async () => {
   browser = { decodes: () => false, claims: () => true };
   const { pipe, refused } = stream();

@@ -19,6 +19,9 @@ const pad = (...held: number[]): Gamepad =>
     axes: [0, 0, 0, 0],
   }) as unknown as Gamepad;
 
+/** What `padByte` calls to hand a pad's kind over. */
+const PAD_KIND = { stringToNewUTF8: () => 0, _free: () => {}, _pf_pad_kind: () => 1 };
+
 /** Standard indices: A, LB, RB, Back, Start. */
 const A = 0, LB = 4, RB = 5, SELECT = 8, START = 9;
 const WEB = defaults("web", false, "");
@@ -26,7 +29,7 @@ const WEB = defaults("web", false, "");
 test("Select + A opens the menu; the exit chord releases input, or held ends the stream", () => {
   const fired: string[] = [];
   const sent: number[] = [];
-  const mod = { _pf_gamepad: (_pad: number, buttons: number) => sent.push(buttons), _pf_gamepad_arrival: () => {} };
+  const mod = { _pf_gamepad: (_pad: number, buttons: number) => sent.push(buttons), _pf_gamepad_arrival: () => {}, ...PAD_KIND };
   const pipe = new InputPipe(mod as never, {} as HTMLCanvasElement, {
     streamWidth: 1920,
     streamHeight: 1080,
@@ -269,6 +272,7 @@ const keyPipe = () => {
     _pf_input: (kind: number, code: number) => sent.push(`${kind}:${code}`),
     _pf_gamepad: (pad: number, ...rest: number[]) => sent.push(`pad${pad}:${rest.join(",")}`),
     _pf_gamepad_arrival: () => {},
+    ...PAD_KIND,
   };
   const pipe = new InputPipe(mod as never, {} as HTMLCanvasElement, {
     streamWidth: 1920,

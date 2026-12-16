@@ -12,7 +12,9 @@ pub fn take(body: &[u8], video_codecs: u8) -> Result<ServerHello, String> {
         let w = &server.welcome;
         return Err(format!(
             "outside the offer: {:?}, picture {:?}, codec {} of {video_codecs}",
-            w.mode, server.picture, w.codec
+            w.mode,
+            server.picture,
+            w.codec.as_str()
         ));
     }
     Ok(server)
@@ -22,10 +24,10 @@ pub fn take(body: &[u8], video_codecs: u8) -> Result<ServerHello, String> {
 mod tests {
     use super::*;
     use punktfunk_core::quic::v2::field::Fields;
-    use punktfunk_core::quic::{CODEC_H264, CODEC_HEVC};
+    use punktfunk_core::quic::Codec;
 
     /// An answer in `codec` at `width`, as a host sends it.
-    fn answer(codec: u8, width: u32) -> Vec<u8> {
+    fn answer(codec: Codec, width: u32) -> Vec<u8> {
         let mut s = ServerHello::from_body(&Fields::new().bytes(1, &[7; 16]).into_body()).unwrap();
         s.welcome.codec = codec;
         s.welcome.mode.width = width;
@@ -34,15 +36,15 @@ mod tests {
 
     #[test]
     fn an_answer_outside_the_offer_is_not_taken() {
-        assert!(take(&answer(CODEC_H264, 1920), CODEC_H264).is_ok());
+        assert!(take(&answer(Codec::H264, 1920), Codec::H264.bit()).is_ok());
         assert!(
-            take(&answer(CODEC_HEVC, 1920), CODEC_H264).is_err(),
+            take(&answer(Codec::H265, 1920), Codec::H264.bit()).is_err(),
             "a codec never offered"
         );
         assert!(
-            take(&answer(CODEC_H264, 16_385), CODEC_H264).is_err(),
+            take(&answer(Codec::H264, 16_385), Codec::H264.bit()).is_err(),
             "wider than any client takes"
         );
-        assert!(take(&[0xff], CODEC_H264).is_err(), "unreadable");
+        assert!(take(&[0xff], Codec::H264.bit()).is_err(), "unreadable");
     }
 }
