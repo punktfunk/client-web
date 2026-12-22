@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { InputPipe, playRumble } from "./input.ts";
+import { InputPipe, place, playRumble } from "./input.ts";
 import { defaults } from "./shortcuts.ts";
 
 /** A standard-mapping pad with these button indices held. */
@@ -476,4 +476,73 @@ test("off Apple platforms Caps Lock keeps its edges whatever the lock reports", 
     key("CapsLock", false, PICTURE, caps(false));
     assert.deepEqual(sent, ["0:20", "1:20", "0:20", "1:20"]);
   });
+});
+
+const ON_MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+const SAFARI = `${ON_MAC} Version/27.0 Safari/605.1.15`;
+const CHROME = `${ON_MAC} Chrome/140.0.0.0 Safari/537.36`;
+
+/** Run `f` in a browser with this user agent and touch screen. */
+function inBrowser(userAgent: string, maxTouchPoints: number, f: () => void): void {
+  const real = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent, maxTouchPoints }, configurable: true });
+  try {
+    f();
+  } finally {
+    Object.defineProperty(globalThis, "navigator", real);
+  }
+}
+
+const press = (code: string, key: string, held = {}) =>
+  ({ code, key, ctrlKey: false, altKey: false, metaKey: false, repeat: false, ...held });
+
+test("Safari's two ISO keys are read at the place they are in", () => {
+  const L1 = "Backquote", LZ = "IntlBackslash";
+  // [touch points, the keys pressed in turn as code and character, the last one's place]
+  const rows: [number, [string, string][], string][] = [
+    [0, [[L1, "`"]], L1], // US
+    [0, [[L1, "<"]], LZ], // German, Italian, French
+    [0, [[LZ, "^"]], L1],
+    [0, [[LZ, "Dead"]], L1], // the German ^ is a dead key
+    [0, [[LZ, "\\"]], L1], // Italian Pro, left of 1
+    [0, [[L1, "\\"]], LZ], // Czech, left of Z
+    [0, [[L1, "`"], [LZ, "§"]], LZ], // British keeps its codes
+    [0, [[L1, "<"], [LZ, "§"]], L1], // Swedish
+    [5, [[L1, "<"]], LZ], // an iPad with Apple's ISO keyboard
+    [5, [[LZ, "<"]], LZ], // and with a PC's
+    [5, [[LZ, "<"], [L1, "\\"]], L1],
+  ];
+  for (const [touch, presses, want] of rows) {
+    inBrowser(SAFARI, touch, () => {
+      place(press("Backquote", "`"));
+      let at = "";
+      for (const [code, key] of presses) at = place(press(code, key));
+      assert.equal(at, want, JSON.stringify(presses));
+    });
+  }
+  inBrowser(SAFARI, 0, () => {
+    place(press(L1, "<"));
+    assert.equal(place(press(L1, "≤", { altKey: true })), LZ, "Option changes the character, not the keyboard");
+  });
+  inBrowser(CHROME, 0, () => assert.equal(place(press(LZ, "<")), LZ, "Chrome has put them right"));
+});
+
+test("an ISO key goes up where it went down, and a Japanese key reaches the host", () => {
+  const sent: string[] = [];
+  const mod = { _pf_input: (kind: number, vk: number) => sent.push(`${kind ? "-" : "+"}${vk.toString(16)}`) };
+  const pipe = new InputPipe(mod as never, {} as HTMLCanvasElement, {
+    streamWidth: 1920, streamHeight: 1080, pointer: "absolute", deadzone: 0.05, shortcuts: WEB,
+  } as never);
+  const key = (e: object, down: boolean) =>
+    (pipe as unknown as { key(e: object, down: boolean): void }).key({ target: null, preventDefault() {}, ...e }, down);
+  inBrowser(SAFARI, 0, () => {
+    place(press("Backquote", "`"));
+    key(press("Backquote", "<"), true);
+    key(press("Backquote", "`"), false); // the layout changed while it was held
+    key(press("IntlBackslash", "^"), true);
+    key(press("IntlBackslash", "^"), false);
+    key(press("IntlRo", "ろ"), true);
+    key(press("IntlRo", "ろ"), false);
+  });
+  assert.deepEqual(sent, ["+e2", "-e2", "+c0", "-c0", "+c1", "-c1"]);
 });

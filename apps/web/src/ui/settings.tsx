@@ -653,7 +653,7 @@ function useRecorder(on: boolean, take: (t: Trigger) => void): void {
     const key = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      const k = shortcutKey(e.code);
+      const k = shortcutKey(e);
       if (e.type === "keydown") {
         if (k && !keys.includes(k)) keys.push(k);
       } else if (keys.length) {
