@@ -38,6 +38,11 @@ export function apple(): boolean {
   return typeof navigator !== "undefined" && /Macintosh|iPhone|iPad/.test(navigator.userAgent);
 }
 
+/** WebKit on an Apple platform: Safari on a Mac, and every browser on an iPhone or iPad. */
+export function webkitOnApple(): boolean {
+  return apple() && !/Chrome\/|Firefox\//.test(navigator.userAgent);
+}
+
 const globals = (): TizenGlobals => (typeof window === "undefined" ? {} : (window as unknown as TizenGlobals));
 
 /** Something a Tizen call may throw on: a privilege the package lacks, an older set. The

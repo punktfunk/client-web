@@ -9,7 +9,7 @@
 // picker again is not still swallowing its own keystrokes.
 
 import type { PunktfunkModule } from "./emscripten.ts";
-import { apple } from "./platform.ts";
+import { apple, webkitOnApple } from "./platform.ts";
 import { type Action, type Device, Engine, keyName, MODIFIER_VKS, type Out, type Shortcuts } from "./shortcuts.ts";
 
 /** `InputKind`, by number. Kept beside the wire it mirrors. */
@@ -76,7 +76,38 @@ const VK: Readonly<Record<string, number>> = {
   Semicolon: 0xba, Equal: 0xbb, Comma: 0xbc, Minus: 0xbd, Period: 0xbe, Slash: 0xbf,
   Backquote: 0xc0, BracketLeft: 0xdb, Backslash: 0xdc, BracketRight: 0xdd, Quote: 0xde,
   IntlBackslash: 0xe2,
+  // The keys a US board lacks: ろ (ABNT2 /), ¥, the ABNT2 keypad dot, 한/영 (かな), 한자 (英数),
+  // 変換, 無変換 and ひらがな.
+  IntlRo: 0xc1, IntlYen: 0xe1, NumpadComma: 0xc2, Lang1: 0x15, Lang2: 0x19, Convert: 0x1c,
+  NonConvert: 0x1d, KanaMode: 0xf2,
 };
+
+/** What a key press says about its place. */
+type Press = Pick<KeyboardEvent, "code" | "key" | "ctrlKey" | "altKey" | "metaKey">;
+
+/** Whether this keyboard's keys left of 1 and left of Z arrive under each other's `code`. */
+let reversed = false;
+
+/**
+ * The `code` of the place a pressed key is in. WebKit passes on macOS's codes for the keys left
+ * of 1 and left of Z, which an ISO keyboard has the wrong way round; Chrome and Firefox put them
+ * right. What the two type tells an ISO keyboard, and that holds until one says otherwise.
+ */
+export function place(e: Press): string {
+  const { code, key } = e;
+  if ((code !== "Backquote" && code !== "IntlBackslash") || !webkitOnApple()) return code;
+  if ((key.length === 1 || key === "Dead") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // A Mac has it for every ISO keyboard but keeps a British one's codes, as the Mac client
+    // does. An iPad has it for Apple's own keyboards alone.
+    const mac = navigator.maxTouchPoints === 0;
+    if (code === "Backquote") reversed = (mac ? "<>\\|íÍ][ùÙżŻ" : "<>íÍùÙżŻ").includes(key);
+    else if (mac) reversed ||= !"§±".includes(key);
+    else if ("<>íÍùÙżŻ".includes(key)) reversed = false;
+    else if (key === "Dead" || "^°@#²ºª0".includes(key)) reversed = true;
+  }
+  if (!reversed) return code;
+  return code === "Backquote" ? "IntlBackslash" : "Backquote";
+}
 
 /** Browser `MouseEvent.button` → GameStream button id (X1/X2 are 4/5 there). */
 const MOUSE_BUTTON: readonly number[] = [1, 2, 3, 4, 5];
@@ -97,9 +128,10 @@ const META: ReadonlySet<number> = new Set([0x5b, 0x5c]);
 /** Left and right Shift, Ctrl and Alt, as the one modifier a shortcut names. */
 const FOLD: Readonly<Record<number, number>> = { 0xa0: 0x10, 0xa1: 0x10, 0xa2: 0x11, 0xa3: 0x11, 0xa4: 0x12, 0xa5: 0x12 };
 
-/** The stored name of the key at `code`, for a recorded shortcut; undefined for a key the wire lacks. */
-export function shortcutKey(code: string): string | undefined {
-  const vk = VK[code];
+/** The stored name of the key an event names, for a recorded shortcut; undefined for a key the
+ *  wire lacks. */
+export function shortcutKey(e: Press): string | undefined {
+  const vk = VK[place(e)];
   return vk === undefined ? undefined : keyName(FOLD[vk] ?? vk);
 }
 
@@ -162,6 +194,8 @@ export class InputPipe {
   private touches = new Map<number, number>();
   /** Keys and mouse buttons (`MouseEvent.buttons`) the host holds down, for a lost focus to let go of. */
   private keys = new Set<number>();
+  /** The `place` each key down was read at, by its `code`. */
+  private readonly downAt = new Map<string, string>();
   /** Keys that went down while Meta was held. macOS sends no keyup for those, so Meta's own
    *  release lets go of them. */
   private underMeta = new Set<number>();
@@ -350,7 +384,11 @@ export class InputPipe {
     const t = e.target as HTMLElement | null;
     const local =
       !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || !!t.closest?.("[data-pf-keys=local]"));
-    const vk = VK[e.code];
+    // The release goes where its press went: `place` can learn better in between.
+    const at = down && !e.repeat ? place(e) : (this.downAt.get(e.code) ?? e.code);
+    if (down) this.downAt.set(e.code, at);
+    else this.downAt.delete(e.code);
+    const vk = VK[at];
     // A release reaches the shortcuts wherever it lands: in the menu, a field, or after a chord.
     if (local) {
       if (!down && vk !== undefined) this.feed(vk, false, false);
