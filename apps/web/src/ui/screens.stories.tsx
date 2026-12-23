@@ -3,7 +3,7 @@ import { toast, Toaster } from "@unom/ui/toast";
 import { type JSX, useEffect, useState } from "react";
 import { fn } from "storybook/test";
 import { noop, SCREENS } from "./fixtures.ts";
-import { ShellFrame } from "./shell.tsx";
+import { ShellFrame, TOAST_OFFSET } from "./shell.tsx";
 import type { Actions, Screen } from "./types.ts";
 
 /** Every action as a spy, so a click shows up in the Actions panel instead of vanishing. */
@@ -98,7 +98,7 @@ function Said({ screen, actions, say }: { screen: Screen; actions: Actions; say:
   return (
     <>
       <ShellFrame screen={screen} actions={actions} />
-      <Toaster offset={{ right: "max(24px, env(safe-area-inset-right))" }} />
+      <Toaster offset={TOAST_OFFSET} />
     </>
   );
 }
