@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keepRows, rowsInView, rowsToMount, tileFor } from "./grid-window.ts";
+import { keepRows, rowsInView, rowsToMount } from "./grid-window.ts";
 
 test("the rows on screen are mounted, and a whole one beyond each edge", () => {
   // Rows 100 px apart under a screen 250 px tall.
@@ -32,17 +32,4 @@ test("the focused row stays, with its neighbours, wherever the page scrolls", ()
   // The shelf got shorter than the window it had.
   assert.deepEqual(rowsToMount({ first: 9, last: 12 }, -1, 10), [9]);
   assert.deepEqual(rowsToMount({ first: 9, last: 12 }, -1, 2), [1]);
-});
-
-test("the arrows walk the whole shelf, and Home and End reach its ends", () => {
-  // 362 games in 10 columns: the last row holds two.
-  assert.equal(tileFor("ArrowRight", 9, 10, 362), 10);
-  assert.equal(tileFor("ArrowLeft", 0, 10, 362), undefined);
-  assert.equal(tileFor("ArrowDown", 351, 10, 362), 361);
-  assert.equal(tileFor("ArrowDown", 352, 10, 362), undefined);
-  assert.equal(tileFor("ArrowUp", 361, 10, 362), 351);
-  assert.equal(tileFor("ArrowUp", 9, 10, 362), undefined);
-  assert.equal(tileFor("Home", 200, 10, 362), 0);
-  assert.equal(tileFor("End", 200, 10, 362), 361);
-  assert.equal(tileFor("Enter", 200, 10, 362), undefined);
 });

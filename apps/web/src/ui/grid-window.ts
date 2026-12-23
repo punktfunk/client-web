@@ -41,9 +41,3 @@ export function rowsToMount({ first, last }: Rows, held: number, rows: number): 
   }
   return out;
 }
-
-/** The tile `key` moves to from tile `at`, or `undefined` where there is none. */
-export function tileFor(key: string, at: number, cols: number, count: number): number | undefined {
-  const next = { ArrowRight: at + 1, ArrowLeft: at - 1, ArrowDown: at + cols, ArrowUp: at - cols, Home: 0, End: count - 1 }[key];
-  return next !== undefined && next >= 0 && next < count ? next : undefined;
-}

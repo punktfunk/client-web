@@ -32,7 +32,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { m } from "../paraglide/messages.js";
 import { useForm } from "./form.ts";
 import { Body, PageHead } from "./frame.tsx";
-import { keepRows, type Rows, rowsInView, rowsToMount, tileFor } from "./grid-window.ts";
+import { keepRows, type Rows, rowsInView, rowsToMount } from "./grid-window.ts";
 import { Empty, ErrorLine, labelOf, Loading, status } from "./pieces.tsx";
 import type { Actions, HostCard, Screen } from "./types.ts";
 
@@ -311,7 +311,7 @@ const placeOf = (el: Element): number => Number(el.closest("li")?.getAttribute("
  *
  * A list rather than an ARIA grid: a grid owes its cells rows, and a wrapping CSS grid has no row
  * to name. Each item says its place and the shelf's size, since the items around it may not be
- * mounted. The arrow keys walk the tiles by the columns the layout resolved to.
+ * mounted. Home and End go to the shelf's ends.
  */
 function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: LibraryScreen; actions: Actions }): JSX.Element {
   const grid = useRef<HTMLUListElement>(null);
@@ -332,9 +332,8 @@ function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: L
   const onKey = (e: KeyboardEvent<HTMLUListElement>) => {
     const tile = e.target as HTMLElement;
     // The arrows are the focus engine's (`focus/engine.ts`): it also reaches a tile's Hide button.
-    if (!view || !tile.matches("[data-tile]") || (e.key !== "Home" && e.key !== "End")) return;
-    const next = tileFor(e.key, placeOf(tile), view.cols, entries.length);
-    if (next === undefined) return;
+    if (!tile.matches("[data-tile]") || (e.key !== "Home" && e.key !== "End")) return;
+    const next = e.key === "Home" ? 0 : entries.length - 1;
     e.preventDefault();
     // Home and End reach a row that is not mounted: holding the tile mounts it.
     flushSync(() => setHeld(entries[next]!.id));
