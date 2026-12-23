@@ -1716,15 +1716,14 @@ function size(canvas: HTMLCanvasElement): [number, number] {
 /**
  * Which interface to wear.
  *
- * `?ui=console` asks for the gamepad shell — the same `pf-console-ui` every other client draws,
- * which is what a TV or a controller wants, and what a packaged page is: an app on a TV, held by
- * a remote, with no address bar to ask. Anything else gets the web-native one on React, because
- * a browser is usually held by a mouse and a keyboard and the console cannot offer a text field.
+ * `?ui=console` asks for the gamepad shell, the same `pf-console-ui` every other client draws.
+ * Anything else gets the pages on React, which draw in the form the device needs (`ui/form.ts`):
+ * a packaged page on a TV gets their TV form, since a TV's GPU is too weak for the gamepad shell.
  */
 function pickUi(engine: Engine, uiCanvas: HTMLCanvasElement): Ui {
   const shell = new WebShell(document.body);
   const wanted = new URLSearchParams(location.search).get("ui");
-  return wanted === "console" || packaged() ? new ConsoleUi(engine, uiCanvas, shell) : shell;
+  return wanted === "console" ? new ConsoleUi(engine, uiCanvas, shell) : shell;
 }
 
 /** A host as a packaged page reaches it: the API over the plane's tunnel, the plane at the
