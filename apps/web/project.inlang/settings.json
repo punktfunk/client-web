@@ -10,6 +10,7 @@
       "./l10n/browser/{locale}.json",
       "./l10n/client/{locale}.json",
       "./l10n/common/{locale}.json",
+      "./l10n/console/{locale}.json",
       "./l10n/host/{locale}.json"
     ]
   }

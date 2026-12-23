@@ -5,7 +5,8 @@
 // a fresh copy of the screen, one Back, and the action the page asked for. Controller: a pad drawn
 // up in the page moves, picks and goes back. Recovery: an element that leaves hands focus to its
 // neighbour. Mouse: moving and clicking never focuses anything. Typing: in the TV form arrows pass
-// over a text field, OK opens it, and Done or Back hands it back.
+// over a text field, OK opens it, and Done or Back hands it back. Leaving: a page opened from disk is
+// a packaged one, and Back on its navigation asks whether to leave.
 // A control that no arrow reaches, or a Back that does something else, fails the run.
 //
 //   npm run build-storybook -w punktfunk-web
@@ -16,6 +17,7 @@
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { staticServer } from "./static-server.mjs";
 
@@ -86,6 +88,17 @@ function helpers() {
   const pad = { mapping: "standard", id: "walk", index: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
   let plugged = false;
   navigator.getGamepads = () => (plugged ? [pad] : [null]);
+  // A packaged page has no server. Storybook reads its index with `fetch`, which refuses `file:`.
+  if (location.protocol === "file:") {
+    globalThis.fetch = (url) =>
+      new Promise((done, fail) => {
+        const r = new XMLHttpRequest();
+        r.open("GET", url);
+        r.onload = () => done(new Response(r.responseText));
+        r.onerror = fail;
+        r.send();
+      });
+  }
   globalThis.walk = {
     focus: () => {
       const el = document.activeElement;
@@ -176,12 +189,16 @@ async function main() {
   const server = staticServer(ROOT);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address();
-  const browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
+  const browser = await chromium.launch({
+    args: ["--allow-file-access-from-files"],
+    ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {}),
+  });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark", reducedMotion: "reduce", locale: "en-US" });
   await context.addInitScript(helpers);
   const open = async (walk) => {
     const page = await context.newPage();
-    await page.goto(`http://127.0.0.1:${port}/iframe.html?id=screens--${walk.story}&viewMode=story&globals=form:${walk.form ?? "desk"}`, { waitUntil: "networkidle" });
+    const from = walk.packaged ? pathToFileURL(ROOT).href : `http://127.0.0.1:${port}`;
+    await page.goto(`${from}/iframe.html?id=screens--${walk.story}&viewMode=story&globals=form:${walk.form ?? "desk"}`, { waitUntil: "networkidle" });
     await page.waitForSelector("[data-screen]");
     await page.waitForTimeout(400);
     await walk.open?.(page);
@@ -332,6 +349,36 @@ async function main() {
 
     page = await open({ story: "home-first-run" });
     is(await type(page, "9"), "always:9", "at a desk a field takes text at once");
+    await page.close();
+  });
+
+  await attempt("leaving", async () => {
+    const at = (page) => page.evaluate(() => [document.querySelector('[role="dialog"] h2')?.innerText ?? "no question", walk.focus()?.name].join(", "));
+    const is = (got, want, line) => say(got === want, `leaving: ${line} → ${got}`);
+    let page = await open({ story: "home", form: "tv", packaged: true });
+    await page.evaluate(() => {
+      globalThis.left = 0;
+      globalThis.tizen = { application: { getCurrentApplication: () => ({ exit: () => left++ }) } };
+    });
+    await press(page, "Escape");
+    is(await at(page), "no question, Hosts", "Back on Hosts");
+    await press(page, "Escape");
+    is(await at(page), "Exit Punktfunk?, Cancel", "Back again");
+    await press(page, "Escape");
+    is(await at(page), "no question, Hosts", "Back from the question");
+    await press(page, "Escape");
+    await press(page, "Enter");
+    is(`${await at(page)}, left ${await page.evaluate(() => left)}`, "no question, Hosts, left 0", "Cancel");
+    await press(page, "Escape");
+    await press(page, "ArrowRight");
+    is(await at(page), "Exit Punktfunk?, Exit", "an arrow reaches the yes");
+    await press(page, "Enter");
+    say((await page.evaluate(() => left)) === 1, "leaving: yes closes the app");
+    await page.close();
+
+    page = await open({ story: "home", form: "tv" });
+    for (let n = 0; n < 3; n++) await press(page, "Escape");
+    is(await at(page), "no question, Hosts", "Back three times in a browser");
     await page.close();
   });
 

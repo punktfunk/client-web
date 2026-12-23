@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Actions, Screen } from "../types.ts";
-import { backFrom } from "./back.ts";
+import { backAtRoot, backFrom } from "./back.ts";
 
 /** What Back asks the page for, as `name(args)`. */
 function asks(screen: Screen): string {
@@ -35,6 +35,14 @@ const TABLE: Record<Screen["kind"], string> = {
 
 test("Back does on every screen what its own way back does", () => {
   for (const [kind, want] of Object.entries(TABLE)) assert.equal(asks(on(kind as Screen["kind"])), want, kind);
+});
+
+test("at the root Back goes to the navigation, and from there out of an app alone", () => {
+  assert.equal(backAtRoot({ steering: true, onNav: false, app: true }), "nav");
+  assert.equal(backAtRoot({ steering: true, onNav: false, app: false }), "nav");
+  assert.equal(backAtRoot({ steering: true, onNav: true, app: true }), "leave");
+  assert.equal(backAtRoot({ steering: true, onNav: true, app: false }), "none");
+  for (const onNav of [true, false]) assert.equal(backAtRoot({ steering: false, onNav, app: true }), "none");
 });
 
 test("over a stream Back opens the menu, then closes it", () => {

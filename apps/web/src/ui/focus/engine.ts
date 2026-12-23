@@ -19,7 +19,7 @@
 
 import { tvBack } from "@punktfunk/stream";
 import type { Actions, Screen } from "../types.ts";
-import { backFrom } from "./back.ts";
+import { backAtRoot, backFrom } from "./back.ts";
 import { around, aside, type Box, closest, type Direction, nearest } from "./nearest.ts";
 import { type PadPress, watchPads } from "./pad.ts";
 import { isField, isLayer, isTick, layerOf, type Stop, stopsIn, topLayer } from "./stops.ts";
@@ -42,8 +42,9 @@ const NAV = '[data-focus-group="nav"]';
 /** Keys the page keeps while a stream is up; everything else on it is the game's. */
 const LOCAL_KEYS = '[data-pf-keys="local"]';
 
-/** Steer the page by focus. `screen` and `actions` are read at each press. Returns the uninstall. */
-export function installFocus(screen: () => Screen, actions: () => Actions): () => void {
+/** Steer the page by focus. `screen` and `actions` are read at each press. `leave` asks whether to
+ *  leave the app; none in a browser. Returns the uninstall. */
+export function installFocus(screen: () => Screen, actions: () => Actions, leave?: () => void): () => void {
   const root = document.documentElement;
   root.dataset["steer"] ??= "pointer";
   const steering = () => root.dataset["steer"] === "focus";
@@ -171,10 +172,9 @@ export function installFocus(screen: () => Screen, actions: () => Actions): () =
       to(actions());
       return true;
     }
-    // Under a mouse, Escape on a root screen puts no ring on the navigation.
-    if (!steering()) return false;
-    // Already on the navigation: a browser has nowhere further back. An app on a TV leaves here.
-    if (document.activeElement?.closest(NAV)) return false;
+    const step = backAtRoot({ steering: steering(), onNav: !!document.activeElement?.closest(NAV), app: !!leave });
+    if (step === "leave") leave?.();
+    if (step !== "nav") return step === "leave";
     const nav = reach().filter((s) => s.el.closest(NAV));
     const stop = nav[0] && enter(groupOf(nav[0].el), nav);
     if (stop) focus(stop);

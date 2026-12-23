@@ -3,7 +3,7 @@
 //
 //   node scripts/l10n-messages.mjs
 //
-// Copies `messages/{common,client,browser,host}/<locale>.json` for the source language and every
+// Copies `messages/{common,client,browser,console,host}/<locale>.json` for the source language and every
 // shipped one into `apps/web/l10n/<part>/` (git-ignored), and writes the same locale list into
 // `apps/web/project.inlang/settings.json`. The shipped list has one source: `locales.json`. A
 // language the monorepo has not shipped is a draft and is not copied.
@@ -15,7 +15,7 @@ import { checkout } from "../packages/stream/src/checkout.testing.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const web = join(root, "apps", "web");
-const PARTS = ["common", "client", "browser", "host"];
+const PARTS = ["common", "client", "browser", "console", "host"];
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const crate = join(checkout(), "l10n");
