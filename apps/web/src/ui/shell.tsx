@@ -13,20 +13,19 @@
 // `render(screen)` is one external store the tree subscribes to. The DOM follows a value, and
 // the frame loop underneath never waits on it: React commits on its own tick.
 
-import { packaged } from "@punktfunk/stream";
 import { toast, Toaster } from "@unom/ui/toast";
 import { MotionConfig } from "motion/react";
-import { type JSX, useSyncExternalStore } from "react";
+import { type JSX, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import "../styles.css";
 import { Stagger } from "@/components/stagger";
 import { m } from "../paraglide/messages.js";
+import { installFocus } from "./focus/engine.ts";
 import { Frame } from "./frame.tsx";
 import { Home } from "./home.tsx";
 import { Hud } from "./hud.tsx";
 import { Library } from "./library.tsx";
 import { SettingsDialog, SettingsPage } from "./settings.tsx";
-import { installRemote } from "./remote.ts";
 import { Accept, Connecting, ErrorCard, LinkSheet, Pair, Profiles, SeatWait, Trust, Unlock, Waiting } from "./sheets.tsx";
 import { type Actions, type Screen, tabOf, type Ui } from "./types.ts";
 
@@ -35,16 +34,12 @@ export class WebShell implements Ui {
   private actions: Actions = noop;
   private readonly listeners = new Set<() => void>();
   private readonly root: Root;
-  private readonly remote: (() => void) | null;
 
   constructor(container: HTMLElement) {
     const el = document.createElement("div");
     container.append(el);
     this.root = createRoot(el);
     this.root.render(<Shell shell={this} />);
-    // On a TV the sheets this shell still draws — trust, the stream's menu — are driven by a
-    // remote: arrows between the buttons, Enter, and Back as the sheet's own way back.
-    this.remote = packaged() ? installRemote(() => this.screen, () => this.actions) : null;
   }
 
   /** `useSyncExternalStore`'s two halves. Arrow properties, so they can be passed bare. */
@@ -74,7 +69,6 @@ export class WebShell implements Ui {
   }
 
   destroy(): void {
-    this.remote?.();
     this.root.unmount();
   }
 }
@@ -98,16 +92,25 @@ function Shell({ shell }: { shell: WebShell }): JSX.Element {
   return (
     <>
       <ShellFrame screen={screen} actions={shell.act} />
-      {/* Outside the frame, so a toast shows over a live picture and over the gamepad console
-          alike, and never comes and goes with a page. Clear of a notch at the right edge. */}
-      <Toaster offset={{ right: "max(24px, env(safe-area-inset-right))" }} />
+      <Toasts />
     </>
+  );
+}
+
+/** Outside the frame, so a toast shows over a live picture and over the gamepad console alike, and
+ *  never comes and goes with a page. Clear of a notch at the right edge. */
+export function Toasts(): JSX.Element {
+  return (
+    <div data-focus-group="toast">
+      <Toaster offset={{ right: "max(24px, env(safe-area-inset-right))" }} />
+    </div>
   );
 }
 
 /** The whole interface for one `Screen`. Exported so Storybook draws a screen exactly as the
  *  page does, with no `WebShell` behind it. */
 export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actions }): JSX.Element | null {
+  useFocus(screen, actions);
   const kind = screen.kind;
   // The console's own canvas is the interface: nothing here may cover it or take its pointer.
   if (kind === "console") return null;
@@ -116,7 +119,7 @@ export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actio
   if (kind === "streaming" || (kind === "settings" && screen.streaming)) {
     return (
       <MotionConfig reducedMotion="user">
-        <div className="pointer-events-none fixed inset-0 z-2 grid items-start justify-items-center overflow-hidden" data-screen={kind}>
+        <div className="pointer-events-none fixed inset-0 z-2 grid items-start justify-items-center overflow-hidden" data-screen={kind} data-focus-scope>
           <Announce screen={screen} />
           {kind === "streaming" ? <Hud screen={screen} actions={actions} /> : <SettingsDialog screen={screen} actions={actions} />}
         </div>
@@ -126,7 +129,7 @@ export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actio
   return (
     <MotionConfig reducedMotion="user">
       {/* `data-screen` is for the harness driver and devtools, not styling. */}
-      <div className="fixed inset-0 z-2" data-screen={kind}>
+      <div className="fixed inset-0 z-2" data-screen={kind} data-focus-scope>
         <div className="pf-aurora" aria-hidden="true" />
         <Announce screen={screen} />
         <Frame tab={tabOf(screen)} host={kind === "library" ? screen.host : undefined} actions={actions}>
@@ -140,6 +143,15 @@ export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actio
       </div>
     </MotionConfig>
   );
+}
+
+/** Arrows, a remote and a controller steer whatever this frame shows (`focus/engine.ts`). */
+function useFocus(screen: Screen, actions: Actions): void {
+  const shown = useRef({ screen, actions });
+  useLayoutEffect(() => {
+    shown.current = { screen, actions };
+  });
+  useEffect(() => installFocus(() => shown.current.screen, () => shown.current.actions), []);
 }
 
 function Page({ screen, actions }: { screen: Screen; actions: Actions }): JSX.Element {

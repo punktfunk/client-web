@@ -83,7 +83,7 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
       {screen.shelves.length > 1 && <ShelfSwitcher shelves={screen.shelves} current={origin} actions={actions} />}
 
       {resume.length > 0 && (
-        <section aria-label={m.lib_badge_running()} className="flex flex-col gap-3">
+        <section aria-label={m.lib_badge_running()} data-autofocus className="flex flex-col gap-3">
           <h2 className="text-xs font-medium text-muted-foreground">{m.lib_badge_running()}</h2>
           <Grid entries={resume} screen={screen} actions={actions} />
         </section>
@@ -96,6 +96,7 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
             the macOS shelf does, and nothing a card draws outside itself is cut off. */}
         <Stagger
           gap={ROW_GAP}
+          data-autofocus
           className="-mx-4 -my-6 flex snap-x gap-3 overflow-x-auto px-4 py-6 sm:-mx-10 sm:px-10"
         >
           {screen.shelves.map((h) => (

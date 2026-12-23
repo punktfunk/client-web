@@ -574,7 +574,17 @@ function ShortcutEditor({
     ...(pad ? [["hold", m.shortcuts_fires_hold()] as const] : []),
   ];
   return (
-    <div className="flex flex-col gap-4 rounded-md bg-muted/40 p-3">
+    <div
+      className="flex flex-col gap-4 rounded-md bg-muted/40 p-3"
+      // While a press is recorded the controller is the recorder's.
+      data-focus-hold={mode === "record" ? "" : undefined}
+      // Back closes the editor first, as Cancel does, unless a list open in it took the key.
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || e.defaultPrevented) return;
+        e.preventDefault();
+        onClose();
+      }}
+    >
       <Row label={m.shortcuts_does()} htmlFor="pf-shortcut-does">
         <Select value={action} onValueChange={(a) => { setAction(a); setProblem(null); }}>
           <SelectTrigger id="pf-shortcut-does"><SelectValue /></SelectTrigger>
