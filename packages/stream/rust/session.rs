@@ -579,6 +579,8 @@ pub unsafe extern "C" fn pf_session_hello(
             // A browser has no client certificate; it moves its key over the token exchange.
             rollover: None,
             vr: None,
+            // The page sends no frame report, so it has no read stamps to rate.
+            stamp_error_us: None,
         });
         c.pending = 0;
         c.fps = fps;
@@ -1015,7 +1017,11 @@ pub extern "C" fn pf_session_pump() -> u32 {
                 drops,
                 asks,
                 |kbps| {
-                    send(&SetBitrate { bitrate_kbps: kbps });
+                    send(&SetBitrate {
+                        bitrate_kbps: kbps,
+                        // The bitrate driver's ask, not the player's pick.
+                        by_user: None,
+                    });
                     true
                 },
                 |fb| {

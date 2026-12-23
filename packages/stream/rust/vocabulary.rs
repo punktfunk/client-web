@@ -86,6 +86,8 @@ const NOT_READ: &[u64] = &[
     reg::MSG_START_STATUS,
     // Sent only under `FEATURE_LIVE_CAPS`, which the page does not offer.
     reg::MSG_SESSION_CAPS,
+    // Sent only under `FEATURE_HOST_DECIDES`, which the page does not offer.
+    reg::MSG_RATE_LINE,
     // The page never turns the shared clipboard on.
     reg::MSG_CLIP_STATE,
     reg::MSG_CLIP_OFFER,
