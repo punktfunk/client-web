@@ -21,6 +21,7 @@ import { createRoot, type Root } from "react-dom/client";
 import "../styles.css";
 import { Stagger } from "@/components/stagger";
 import { m } from "../paraglide/messages.js";
+import { applyForm, type Form, FormContext, formOf } from "./form.ts";
 import { Frame } from "./frame.tsx";
 import { Home } from "./home.tsx";
 import { Hud } from "./hud.tsx";
@@ -37,7 +38,15 @@ export class WebShell implements Ui {
   private readonly root: Root;
   private readonly remote: (() => void) | null;
 
+  /** The form this page draws in, for as long as it is open. */
+  readonly form: Form = formOf({
+    ui: new URLSearchParams(location.search).get("ui"),
+    packaged: packaged(),
+    userAgent: navigator.userAgent,
+  });
+
   constructor(container: HTMLElement) {
+    applyForm(this.form);
     const el = document.createElement("div");
     container.append(el);
     this.root = createRoot(el);
@@ -93,15 +102,18 @@ export const noop: Actions = {
 
 // --- the root ---------------------------------------------------------------------------
 
+/** Where the toaster stands: the page's inset from the corner. */
+export const TOAST_OFFSET = { top: "var(--pf-inset)", right: "var(--pf-inset-right)" };
+
 function Shell({ shell }: { shell: WebShell }): JSX.Element {
   const screen = useSyncExternalStore(shell.subscribe, shell.snapshot);
   return (
-    <>
+    <FormContext value={shell.form}>
       <ShellFrame screen={screen} actions={shell.act} />
       {/* Outside the frame, so a toast shows over a live picture and over the gamepad console
           alike, and never comes and goes with a page. Clear of a notch at the right edge. */}
-      <Toaster offset={{ right: "max(24px, env(safe-area-inset-right))" }} />
-    </>
+      <Toaster offset={TOAST_OFFSET} />
+    </FormContext>
   );
 }
 

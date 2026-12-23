@@ -259,11 +259,12 @@ visitor to each host. `Dockerfile` and `deploy/` package it.
 | `src/ui/shell.tsx` | The web-native interface, on React: `WebShell` is one external store of `Screen`, a component per kind, one live region. The default. |
 | `src/ui/{home,sheets,library,hud,settings}.tsx` | The screens, one file per shape. `pieces.tsx` is what they share. |
 | `src/components/stagger.tsx` | The console's on-mount cadence, kept in step with its file of the same name: every page is a cascade its cards arrive in one after another, and nothing from `@unom/ui` moves until a `<Stagger root>` above it says so. |
+| `src/ui/form.ts` | Which form the web shell draws in, desk or TV, and the `useForm()` a component reads it by. `styles.css` keys on the attributes it writes to `<html>`. |
 | `src/ui/console.ts` | The gamepad interface: `pf-console-ui` on a canvas, through `engine.console`. `?ui=console`. |
 | `src/ui/cjk-font.ts` | The console's CJK faces: the slice that holds each character it reports it drew as a box, fetched once. |
 | `src/ui/{fixtures.ts,screens.stories.tsx}` | Every `Screen` as a fixture, and the stories both harnesses render from it. |
 | `src/components/ui/*` | `@unom/ui` adapted to this app's tokens once — the management console's arrangement, and its corrections. |
-| `tools/screenshots.mjs` | Every screen as a PNG, from the Storybook build, at a desktop and a phone width. CI attaches them to each run. |
+| `tools/screenshots.mjs` | Every screen as a PNG, from the Storybook build, at a desktop and a phone width, and in the TV form at two TV sizes. CI attaches them to each run. |
 | `src/styles.css` | Tailwind, and the brand token contract both `@unom/ui` and the shadcn vocabulary read. |
 
 `src/pf-glue.ts` is load-bearing, not a detail, and it has a constraint the others do not:
@@ -305,6 +306,12 @@ at once. It carries one `aria-live` region every screen speaks through, focus
 lands on the field each screen is about, errors are `role="alert"`, and the library grid takes
 arrow keys — a grid someone can only tab through one tile at a time is not really a grid.
 
+The web shell has two forms. The **TV form** is the same pages for a device steered by a remote or
+a controller, read from across a room and drawn by a weak GPU: everything is larger, the focused
+element wears a strong ring, and glow, shadows and entrances are off. A packaged app and the
+browsers of TVs and game consoles get it by themselves; `?ui=tv` and `?ui=web` pick a form for one
+visit.
+
 ## The management API, done the way it is meant to be
 
 This client consumes the host's API through **[`@punktfunk/host`](https://git.unom.io/unom/punktfunk/src/branch/main/sdk)**,
@@ -333,7 +340,7 @@ and the SPAKE2 half runs against the host's own role B, which is the divergence 
 npm run check                            # tsc --noEmit in both packages; stripping types does not check them
 npm test                                 # node runs the .ts tests directly, no build step
 npm run storybook -w punktfunk-web       # every screen, from the fixtures, with no engine behind it
-npm run screenshots -w punktfunk-web     # after build-storybook: every screen as a PNG, desktop and phone
+npm run screenshots -w punktfunk-web     # after build-storybook: every screen as a PNG, desktop, phone and TV form
 cd packages/stream && cargo test         # the credential ceremony against the host's own SPAKE2 role B
 cargo clippy --target wasm32-unknown-emscripten --all-targets -- -D warnings   # the Rust and its tests that only compile for wasm
 ./scripts/pack-gate.sh                   # after a build: the packed library in an empty Vite project
