@@ -2,7 +2,8 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { toast, Toaster } from "@unom/ui/toast";
 import { type JSX, useEffect, useState } from "react";
 import { fn } from "storybook/test";
-import { noop, SCREENS } from "./fixtures.ts";
+import { CoverReads } from "./cover-reads.ts";
+import { cover, noop, SCREENS } from "./fixtures.ts";
 import { ShellFrame, TOAST_OFFSET } from "./shell.tsx";
 import type { Actions, Screen } from "./types.ts";
 
@@ -71,6 +72,12 @@ export const LibraryHideRefused: Story = {
 export const LibraryHidden = of(SCREENS["library-hidden"]);
 export const LibraryHiddenNone = of(SCREENS["library-hidden-none"]);
 export const LibraryHiddenFailed = of(SCREENS["library-hidden-failed"]);
+/** 362 games on a host that takes a moment for each cover, and that hides a game when asked. Each
+ *  cover read leaves a `cover-read` mark in the page's performance timeline. */
+export const LibraryLarge: Story = {
+  args: { screen: SCREENS["library-large"] },
+  render: ({ actions }) => <LargeLibrary actions={actions} />,
+};
 export const LibraryEmpty = of(SCREENS["library-empty"]);
 export const LibraryLoading = of(SCREENS["library-loading"]);
 export const LibraryOffline = of(SCREENS["library-offline"]);
@@ -101,6 +108,33 @@ function Said({ screen, actions, say }: { screen: Screen; actions: Actions; say:
       <Toaster offset={TOAST_OFFSET} />
     </>
   );
+}
+
+function LargeLibrary({ actions }: { actions: Actions }): JSX.Element {
+  const [screen, setScreen] = useState(SCREENS["library-large"]);
+  const [own] = useState((): Actions => {
+    const { art } = SCREENS["library-large"];
+    const asked = new Set<string>();
+    const covers = new CoverReads(({ id }) => {
+      if (asked.has(id)) return null;
+      asked.add(id);
+      performance.mark("cover-read", { detail: id });
+      return new Promise((r) => setTimeout(r, 120)).then(() => {
+        art.set(id, cover(asked.size * 31));
+        setScreen((s) => ({ ...s }));
+      });
+    });
+    return {
+      ...actions,
+      wantCover: (entry) => covers.want(entry),
+      setHidden: async (entry) => {
+        await new Promise((r) => setTimeout(r, 50));
+        setScreen((s) => ({ ...s, entries: s.entries.filter((e) => e !== entry) }));
+        return { done: true, notice: "" };
+      },
+    };
+  });
+  return <ShellFrame screen={screen} actions={own} />;
 }
 
 function LiveSettings({ actions }: { actions: Actions }): JSX.Element {
