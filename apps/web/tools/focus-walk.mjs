@@ -34,6 +34,8 @@ const WALKS = [
   { story: "home-add", back: "setAdding(false)" },
   { story: "home-first-run", back: "nav" },
   { story: "library", back: "nav" },
+  { story: "library-profile", back: "nav" },
+  { story: "library-large", back: "nav" },
   { story: "library-hidden", back: "openHidden(false)" },
   { story: "library-loading", back: "nav" },
   { story: "library-none", back: "nav" },
@@ -78,6 +80,9 @@ function helpers() {
   const top = () => [...document.querySelectorAll('[data-focus-scope], [role="dialog"]')].at(-1) ?? document.body;
   const toasts = () => (top().role === "dialog" ? [] : document.querySelectorAll('[data-focus-group="toast"]'));
   const path = (el) => {
+    // A windowed grid moves its items about, so a tile is known by its place on the shelf.
+    const tile = el.closest("li[aria-posinset]");
+    if (tile) return `${tile.closest("section")?.ariaLabel} ${tile.ariaPosInSet}${el.hasAttribute("data-tile") ? "" : " hide"}`;
     const steps = [];
     for (let at = el; at && at !== document.body; at = at.parentElement) steps.push([...at.parentElement.children].indexOf(at));
     return steps.reverse().join("/");
