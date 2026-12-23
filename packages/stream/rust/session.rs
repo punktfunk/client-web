@@ -181,6 +181,17 @@ impl Client {
         }
     }
 
+    /// What the host sends, at `hz`, for Samsung's player.
+    fn format(&self, hz: u32) -> Option<Format> {
+        Some(Format {
+            codec: self.codec?,
+            width: self.width,
+            height: self.height,
+            hz,
+            depth: self.depth,
+        })
+    }
+
     /// The decoder can resume only on an IDR: hold the picture, and ask for one now.
     fn request_keyframe(&mut self) {
         let now = Instant::now();
@@ -269,16 +280,27 @@ pub extern "C" fn pf_session_reset() {
 /// Ask the host to switch to `width` x `height` at `fps` without reconnecting (a window resize).
 ///
 /// No-op unless a session is live and the size differs from the one last asked for, or the
-/// current one when nothing is pending. Dimensions must be even (4:2:0); the caller rounds. The
+/// current one when nothing is pending. Dimensions must be even (4:2:0); the caller rounds. A codec
+/// Samsung's player gave up above the page's size is asked for at the page's ([`emss::fit`]). The
 /// host answers with `Reconfigured`, handled in [`pf_ctl_recv`].
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
     CLIENT.with(|c| {
         let mut c = c.borrow_mut();
-        if c.phase != Phase::Live || c.asked.unwrap_or((c.width, c.height)) == (width, height) {
+        let size = (width, height);
+        let (width, height) = c.codec.map_or(size, |codec| emss::fit(codec, size));
+        c.request_size(width, height, fps);
+    });
+}
+
+impl Client {
+    /// See [`pf_session_reconfigure`].
+    fn request_size(&mut self, width: u32, height: u32, fps: u32) {
+        let last = self.asked.unwrap_or((self.width, self.height));
+        if self.phase != Phase::Live || last == (width, height) {
             return;
         }
-        c.asked = Some((width, height));
+        self.asked = Some((width, height));
         send(&Reconfigure {
             mode: punktfunk_core::config::Mode {
                 width,
@@ -297,7 +319,7 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
             display_mm: punktfunk_core::quic::DisplaySize::Kept,
             monitor_mm: punktfunk_core::quic::DisplaySize::Kept,
         });
-    });
+    }
 }
 
 pub fn host_caps() -> u8 {
@@ -796,8 +818,10 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
                         abr.on_mode(r.mode);
                     }
                     // SAFETY: plain integers to a JavaScript function that returns before this does.
-                    unsafe { video_config(c, r.mode.refresh_hz) };
+                    unsafe { video_config(c) };
                 }
+                let format = c.format(r.mode.refresh_hz).filter(|_| r.accepted);
+                emss::reconfigured(format);
             }
         }
         BitrateChanged::TYPE => {
@@ -922,7 +946,10 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
             c.phase = Phase::Live;
             send(&Ready {});
             // SAFETY: plain integers to a JavaScript function that returns before this does.
-            unsafe { video_config(c, welcome.mode.refresh_hz) };
+            unsafe { video_config(c) };
+            if let Some(format) = c.format(welcome.mode.refresh_hz) {
+                emss::configure(format);
+            }
             println!(
                 "punktfunk-web: session live, codec {} at {}x{}",
                 welcome.codec.as_str(),
@@ -952,8 +979,13 @@ pub extern "C" fn pf_session_pump() -> u32 {
         }
         let samsung = emss::on();
         if samsung {
-            if emss::tick() {
+            let wants = emss::tick();
+            if wants.key {
                 c.request_keyframe();
+            }
+            if let Some((width, height)) = wants.size {
+                let fps = c.fps;
+                c.request_size(width, height, fps);
             }
             c.decoder_accel = emss::decoding().map_or(0, accel);
         }
@@ -1012,6 +1044,7 @@ pub extern "C" fn pf_session_pump() -> u32 {
             let key = crate::keyframe::is_keyframe(&frame.data, codec);
             delivered += 1;
             if samsung {
+                emss::on_epoch(frame.epoch);
                 let step = recovery::admit(admission, frame.frame_index, gap, frame.flags, key);
                 want_keyframe |= step.ask_keyframe;
                 // The player shows every picture it decodes, so a unit it took is a unit shown.
@@ -1258,11 +1291,11 @@ pub extern "C" fn pf_session_phase() -> u32 {
     })
 }
 
-/// Point the page's decoder and plane, or Samsung's player, at what the host now sends at `hz`.
+/// Point the page's decoder and plane at what the host now sends.
 ///
 /// # Safety
 /// Calls into JavaScript with plain integers; nothing is borrowed across the call.
-unsafe fn video_config(c: &Client, hz: u32) {
+unsafe fn video_config(c: &Client) {
     // SAFETY: plain integers to a JavaScript function that returns before this does.
     unsafe {
         pf_video_config(
@@ -1274,15 +1307,6 @@ unsafe fn video_config(c: &Client, hz: u32) {
             u32::from(c.full_range),
         )
     };
-    if let Some(codec) = c.codec {
-        emss::configure(Format {
-            codec,
-            width: c.width,
-            height: c.height,
-            hz,
-            depth: c.depth,
-        });
-    }
 }
 
 #[cfg(test)]

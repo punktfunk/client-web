@@ -289,6 +289,9 @@ export interface StreamOptions {
   width: number;
   height: number;
   fps?: number;
+  /** The page's own size, when `width` and `height` are its `automaticSize`: a codec the hardware
+   *  does not decode at that size streams at this one. Unset for a size the person picked. */
+  page?: readonly [width: number, height: number];
   /** `0` or unset is Automatic: the host picks the rate the link carries and follows it. */
   bitrateKbps?: number;
   /** What the host should launch. Its `id` goes on the wire; unset streams the desktop. */
@@ -789,6 +792,18 @@ export class Engine {
     if (this.restart(true)) this.sdrNotice = true;
   }
 
+  /** The same stream again at the page's own size: the hardware does not decode its codec at the
+   *  automatic one, and the host did not change size in the session. A host that sends the larger
+   *  size to this one too leaves the codec with none. */
+  private atPageSize(): void {
+    const stream = this.streamed;
+    if (!stream?.page) return;
+    const [width, height] = stream.page;
+    if (stream.width === width && stream.height === height) return this.undecodable(this.video?.snapshot().codec ?? 0);
+    this.streamed = { ...stream, width, height };
+    this.restart(false);
+  }
+
   /** The browser cannot show `codec`, one `CODEC_*` bit, or any codec when every bit is set (no
    *  plane can be made). Another codec on offer takes over, once per codec per stream the player
    *  starts. With none left the stream ends, naming the codec, and the title keeps running on the
@@ -869,7 +884,7 @@ export class Engine {
   private hello(opts: StreamOptions): void {
     // Off the decoder's own callback: the restart closes that decoder.
     this.video ??= samsungPlayer()
-      ? new SamsungVideo(this.mod, this.opts.videoCanvas, (codec) => this.undecodable(codec))
+      ? new SamsungVideo(this.mod, this.opts.videoCanvas, (codec) => this.undecodable(codec), () => this.atPageSize())
       : new VideoPipe(
           this.mod,
           this.opts.videoCanvas,
@@ -878,6 +893,7 @@ export class Engine {
           (codec) => this.undecodable(codec),
         );
     this.video.attach();
+    this.mod._pf_player_page?.(...(opts.page ?? [0, 0]));
     // A page already fullscreen locks the keyboard again for this stream, as `fullscreen` does.
     if (globalThis.document?.fullscreenElement) void keyboardLock()?.lock?.()?.catch(() => {});
     this.tier = this.tunable.statsTier;

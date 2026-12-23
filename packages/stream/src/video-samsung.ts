@@ -51,6 +51,7 @@ export async function askSamsung(mod: PunktfunkModule): Promise<Decodable> {
         video = null;
       },
       failed: () => {},
+      redial: () => {},
       answered: (mask, tenBit, num, den) => resolve(mask ? { mask, tenBit, scale: [num, den] } : UNASKED),
     };
     late = setTimeout(() => resolve(UNASKED), ANSWER_MS);
@@ -77,6 +78,9 @@ export class SamsungVideo implements VideoSink {
     private readonly canvas: HTMLCanvasElement,
     /** The TV cannot show the stream's codec at its size, or not in hardware. */
     private readonly onUndecodable: (codec: number) => void,
+    /** The TV shows the stream's codec only at the page's own size, which the host refused to
+     *  change to. */
+    private readonly onTooLarge: () => void,
   ) {}
 
   /** Take the video of the session that follows. Idempotent, as `VideoPipe.attach` is. */
@@ -89,6 +93,7 @@ export class SamsungVideo implements VideoSink {
       element: () => this.element(),
       detach: () => this.detach(),
       failed: (codec) => this.onUndecodable(codec),
+      redial: () => this.onTooLarge(),
       answered: () => {},
     };
     this.mod._pf_player_on?.(1);

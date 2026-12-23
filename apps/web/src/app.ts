@@ -50,6 +50,7 @@ import {
   settings,
   type Shortcuts,
   statusOf,
+  type StreamOptions,
   type UnlockForm,
   unlockForm,
   unlockNeed,
@@ -1536,11 +1537,12 @@ class App {
   }
 
   /** The desktop stream the settings and the window ask for. */
-  private streamOptions(): { width: number; height: number; fps: number; bitrateKbps: number } {
+  private streamOptions(): StreamOptions {
     const [fit, fitHeight] = this.automaticSize();
     return {
       width: this.prefs.width || fit,
       height: this.prefs.height || fitHeight,
+      ...(this.prefs.width || this.prefs.height ? {} : { page: size(this.uiCanvas) }),
       fps: this.prefs.fps,
       bitrateKbps: this.prefs.bitrateKbps,
     };

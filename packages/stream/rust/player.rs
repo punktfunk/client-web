@@ -217,6 +217,122 @@ impl Questions {
     }
 }
 
+/// How long the host may take to answer an ask for another size.
+const SIZE_ANSWER: Duration = Duration::from_secs(5);
+
+/// Where a stream goes whose codec the player gave up above the page's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Smaller {
+    /// Ask the host for the page's size in this session.
+    Ask(u32, u32),
+    /// The host did not change it: the page dials the stream again, at its own size.
+    Redial,
+}
+
+/// The ask for the page's size, of which a session makes one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SizeAsk {
+    #[default]
+    Unmade,
+    /// Made then, and not answered.
+    Waiting(Instant),
+    Settled,
+}
+
+/// Which sizes each codec is streamed at. A set can accept a track larger than its hardware
+/// decodes, and then decodes it in software. A codec the player gave up above the page's size
+/// stays at the page's size until the page is loaded again. A size the person picked stands.
+#[derive(Default)]
+pub struct Sizes {
+    /// The page's own size, when this session's was picked for the person.
+    page: Option<(u32, u32)>,
+    /// The `CODEC_*` bits given up above it.
+    given_up: u8,
+    ask: SizeAsk,
+}
+
+impl Sizes {
+    /// A session begins: `page` is the page's size, or `None` when the person picked one.
+    pub fn begin(&mut self, page: Option<(u32, u32)>) {
+        (self.page, self.ask) = (page, SizeAsk::Unmade);
+    }
+
+    /// The size to stream `codec` at where `size` is meant.
+    pub fn fit(&self, codec: Codec, size: (u32, u32)) -> (u32, u32) {
+        match self.page {
+            Some(page) if self.given_up & codec.bit() != 0 && above(size, page) => page,
+            _ => size,
+        }
+    }
+
+    /// The player gave `format` up. Whether the page's own size is left to try.
+    pub fn give_up(&mut self, format: Format) -> bool {
+        let left = self
+            .page
+            .is_some_and(|page| above((format.width, format.height), page));
+        if left {
+            self.given_up |= format.codec.bit();
+        }
+        left
+    }
+
+    /// How to get to the page's size. `None` with no such size.
+    pub fn smaller(&mut self, now: Instant) -> Option<Smaller> {
+        let (width, height) = self.page?;
+        Some(if self.ask == SizeAsk::Unmade {
+            self.ask = SizeAsk::Waiting(now);
+            Smaller::Ask(width, height)
+        } else {
+            self.ask = SizeAsk::Settled;
+            Smaller::Redial
+        })
+    }
+
+    /// The host answered a size ask. Whether it refused this one.
+    pub fn answered(&mut self, accepted: bool) -> bool {
+        let waited = matches!(self.ask, SizeAsk::Waiting(_));
+        if waited {
+            self.ask = SizeAsk::Settled;
+        }
+        waited && !accepted
+    }
+
+    /// The host has not answered this one in [`SIZE_ANSWER`].
+    pub fn overdue(&self, now: Instant) -> bool {
+        matches!(self.ask, SizeAsk::Waiting(since) if now >= since + SIZE_ANSWER)
+    }
+}
+
+/// Whether `size` is larger than `page`, on either side.
+fn above(size: (u32, u32), page: (u32, u32)) -> bool {
+    size.0 > page.0 || size.1 > page.1
+}
+
+/// How long the player waits for the first frame of a format the host accepted.
+const SWAP_BUDGET: Duration = Duration::from_secs(3);
+
+/// A format the host accepted and does not send yet: it answers before it rebuilds its encoder.
+/// A frame's epoch moves with that rebuild.
+#[derive(Clone, Copy, Debug)]
+pub struct Swap {
+    pub format: Format,
+    epoch: u8,
+    by: Instant,
+}
+
+impl Swap {
+    /// `epoch` is the last frame's, as in [`Swap::due`]. A session starts at 0.
+    pub fn new(format: Format, epoch: u8, now: Instant) -> Swap {
+        let by = now + SWAP_BUDGET;
+        Swap { format, epoch, by }
+    }
+
+    /// Whether the player changes to the format now.
+    pub fn due(&self, epoch: u8, now: Instant) -> bool {
+        epoch != self.epoch || now >= self.by
+    }
+}
+
 /// How a player decodes, as it says itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decoding {
@@ -259,7 +375,7 @@ pub enum Step {
     Start,
     /// Destroy this one.
     Stop,
-    /// Destroy this one and tell the page the codec cannot be shown.
+    /// Destroy this one: the player does not show this format.
     GiveUp,
 }
 
@@ -605,6 +721,59 @@ mod tests {
         assert_eq!((small.scale, asked.len()), ((1, 1), 5 + LADDER.len()));
         let (av1, asked) = ask((1920, 1080), true, |f| f.codec == Codec::Av1);
         assert_eq!((av1.scale, asked[5].codec), ((2, 1), Codec::Av1));
+    }
+
+    /// Software above the page's size: the page's size is asked for once, then dialled, and the
+    /// codec stays there in later sessions. Other codecs, and a size the person picked, do not.
+    #[test]
+    fn a_codec_given_up_above_the_page_goes_to_the_page_s_size() {
+        const PAGE: (u32, u32) = (1920, 1080);
+        const LARGE: (u32, u32) = (3840, 2160);
+        let now = Instant::now();
+        let format = |codec, (width, height)| Format {
+            codec,
+            width,
+            height,
+            ..HD
+        };
+        let mut s = Sizes::default();
+        s.begin(None);
+        assert!(!s.give_up(format(Codec::H264, LARGE)), "picked");
+        assert_eq!(s.fit(Codec::H264, LARGE), LARGE);
+        assert_eq!(s.smaller(now), None);
+
+        s.begin(Some(PAGE));
+        assert!(!s.give_up(format(Codec::H264, PAGE)), "nothing smaller");
+        assert!(s.give_up(format(Codec::H264, LARGE)));
+        assert_eq!(s.smaller(now), Some(Smaller::Ask(PAGE.0, PAGE.1)));
+        assert!(!s.overdue(now));
+        assert!(s.overdue(now + SIZE_ANSWER), "a host that never answers");
+        assert!(!s.answered(true));
+        assert!(!s.overdue(now + SIZE_ANSWER));
+        assert_eq!(
+            s.smaller(now),
+            Some(Smaller::Redial),
+            "asked once a session"
+        );
+
+        s.begin(Some(PAGE));
+        assert_eq!(s.fit(Codec::H264, LARGE), PAGE, "remembered");
+        assert_eq!(s.fit(Codec::H265, LARGE), LARGE);
+        assert_eq!(s.fit(Codec::H264, (1280, 720)), (1280, 720));
+        assert!(!s.answered(false), "nothing asked");
+        s.smaller(now);
+        assert!(s.answered(false), "refused");
+        s.begin(None);
+        assert_eq!(s.fit(Codec::H264, LARGE), LARGE, "the person's pick stands");
+    }
+
+    #[test]
+    fn a_swap_waits_for_the_host_s_new_epoch() {
+        let now = Instant::now();
+        let swap = Swap::new(HD, 255, now);
+        assert!(!swap.due(255, now));
+        assert!(swap.due(0, now));
+        assert!(swap.due(255, now + SWAP_BUDGET));
     }
 
     /// H.264 at 120 Hz: accepted as a track, then decoded in software, on the second player too.

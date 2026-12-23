@@ -136,6 +136,9 @@ export interface PunktfunkModule {
   /** Ask Samsung's player what it takes, for a page of this many device pixels, `uhd` on a panel
    *  with more. `0` when the set can't say without playing. */
   _pf_player_ask?(width: number, height: number, uhd: number): number;
+  /** The page's own size, for a session whose size `Engine.automaticSize` picked; zeros for one
+   *  the person picked. Called before its `Hello`. */
+  _pf_player_page?(width: number, height: number): void;
   /** Samsung's player showed the picture whose packet was stamped `pts` seconds, in Unix ms. */
   _pf_player_shown?(pts: number, shownMs: number): void;
   /** Format the last window at `tier` (0–3) in the Advanced vocabulary or not; byte length. */
@@ -250,6 +253,9 @@ export interface PunktfunkModule {
     detach(): void;
     /** The TV cannot show this `CODEC_*` bit. */
     failed(codec: number): void;
+    /** The TV decodes the stream's codec at the page's size only, and the host kept a larger one:
+     *  dial again at the page's. */
+    redial(): void;
     /** What `_pf_player_ask` found: the `CODEC_*` bits, 10 bits in each that has them, and the
      *  page's largest accepted scale as a fraction. */
     answered(codecs: number, tenBit: boolean, num: number, den: number): void;

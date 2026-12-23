@@ -5,7 +5,10 @@
 //! session is borrowed, inside the call that caused it, so nothing here calls into the session
 //! from one; the pump reads what it left ([`tick`]).
 
-use crate::player::{Call, Decoding, Event, Format, Player, Questions, Step, REST};
+use crate::player::{
+    Call, Decoding, Event, Format, Player, Questions, Sizes, Smaller, Step, Swap, REST,
+};
+use punktfunk_core::quic::Codec;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::ptr::{null, null_mut};
@@ -97,6 +100,8 @@ unsafe extern "C" {
     fn pf_player_detach();
     /// The TV cannot show this `CODEC_*` bit. The page hears it once the caller has returned.
     fn pf_player_failed(codec: u32);
+    /// The page dials the stream again at its own size, once the caller has returned.
+    fn pf_player_redial();
     /// What the TV takes ([`crate::player::Answers`]), the scale as `num / den`.
     fn pf_player_answered(codecs: u32, ten_bit: u32, num: u32, den: u32);
 }
@@ -121,6 +126,15 @@ struct Sink {
     /// The start-up questions, while they are asked. The built player is never opened then.
     asking: Option<Questions>,
     built: Option<Built>,
+    /// When the last player was destroyed. The next is built [`REST`] after.
+    destroyed: Option<Instant>,
+    /// The format the host changes to.
+    swap: Option<Swap>,
+    /// The epoch of the last frame.
+    epoch: u8,
+    sizes: Sizes,
+    /// The size to ask the host for.
+    wants_size: Option<(u32, u32)>,
     /// Counts built players. Each callback carries its player's number, so one that arrives after
     /// its player was destroyed is told apart.
     number: usize,
@@ -139,6 +153,17 @@ fn with<T>(f: impl FnOnce(&mut Sink) -> T) -> T {
 pub extern "C" fn pf_player_on(on: i32) {
     destroy();
     with(|s| (s.on, s.player, s.asking) = (on != 0, None, None));
+    pf_player_page(0, 0);
+}
+
+/// The session that follows is `width` by `height` for the page, and larger for the panel. Zeros:
+/// the person picked its size.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_player_page(width: u32, height: u32) {
+    with(|s| {
+        s.sizes.begin((width > 0).then_some((width, height)));
+        (s.swap, s.epoch, s.wants_size) = (None, 0, None);
+    });
 }
 
 /// Ask the TV what it takes, for a page of `width` by `height` device pixels, `uhd` when the panel
@@ -226,33 +251,109 @@ pub fn on() -> bool {
 }
 
 /// The host sends `format` from here on. A player for another format is destroyed, and the next
-/// tick builds one.
+/// tick builds one, unless the set does not decode this codec above the page's size.
 pub fn configure(format: Format) {
-    if with(|s| !s.on || s.player.as_ref().is_some_and(|p| p.format() == format)) {
+    if !on() {
         return;
     }
+    with(|s| s.swap = None);
+    let size = (format.width, format.height);
+    if fit(format.codec, size) != size {
+        destroy();
+        with(|s| s.player = None);
+        return smaller();
+    }
+    if with(|s| s.player.as_ref().is_some_and(|p| p.format() == format)) {
+        return;
+    }
+    destroy();
     let now = Instant::now();
-    let at = if destroy() { now + REST } else { now };
-    with(|s| s.player = Some(Player::new(format, at)));
+    with(|s| {
+        let rested = s.destroyed.map_or(now, |d| d + REST);
+        s.player = Some(Player::new(format, rested.max(now)));
+    });
 }
 
-/// Build, destroy or give up the player as it is due. Whether to ask the host for a key frame.
-pub fn tick() -> bool {
+/// The host changes to `format`, or refused the size it was asked for (`None`). The player
+/// changes with the first frame that has it.
+pub fn reconfigured(format: Option<Format>) {
+    if with(|s| s.sizes.answered(format.is_some())) {
+        return smaller();
+    }
+    if let Some(format) = format {
+        with(|s| s.swap = Some(Swap::new(format, s.epoch, Instant::now())));
+    }
+}
+
+/// A frame of `epoch` comes next.
+pub fn on_epoch(epoch: u8) {
+    with(|s| s.epoch = epoch);
+    swap();
+}
+
+fn swap() {
+    let now = Instant::now();
+    if let Some(swap) = with(|s| s.swap.filter(|w| w.due(s.epoch, now))) {
+        configure(swap.format);
+    }
+}
+
+/// The size to stream `codec` at where the page means `size`.
+pub fn fit(codec: Codec, size: (u32, u32)) -> (u32, u32) {
+    with(|s| s.sizes.fit(codec, size))
+}
+
+/// Get the stream to the page's own size.
+fn smaller() {
+    match with(|s| s.sizes.smaller(Instant::now())) {
+        Some(Smaller::Ask(width, height)) => with(|s| s.wants_size = Some((width, height))),
+        // SAFETY: no arguments, to a JavaScript function that returns before this does.
+        Some(Smaller::Redial) => unsafe { pf_player_redial() },
+        None => {}
+    }
+}
+
+/// What a tick asks of the host.
+pub struct Wants {
+    pub key: bool,
+    pub size: Option<(u32, u32)>,
+}
+
+/// Build, destroy or give up the player as it is due.
+pub fn tick() -> Wants {
+    swap();
+    if with(|s| s.sizes.overdue(Instant::now())) {
+        smaller();
+    }
     while let Some(step) = with(|s| s.player.as_mut()?.tick(Instant::now())) {
         match step {
             Step::Start => build(),
-            Step::Stop => {
+            Step::Stop | Step::GiveUp => {
                 destroy();
-            }
-            Step::GiveUp => {
-                destroy();
-                let codec = with(|s| s.player.as_ref().map_or(0, |p| p.format().codec.bit()));
-                // SAFETY: a plain integer to a JavaScript function that returns before this does.
-                unsafe { pf_player_failed(u32::from(codec)) };
+                let Some((format, decoding)) =
+                    with(|s| s.player.as_ref().map(|p| (p.format(), p.decoding())))
+                else {
+                    continue;
+                };
+                let last = step == Step::GiveUp;
+                // Another player at a size only software decodes would do no better.
+                let too_large = last || decoding == Some(Decoding::Software);
+                if too_large && with(|s| s.sizes.give_up(format)) {
+                    println!("punktfunk-web: player: {format:?} given up, to the page's size");
+                    with(|s| s.player = None);
+                    smaller();
+                } else if last {
+                    // SAFETY: a plain integer to a JavaScript function that returns before this
+                    // does.
+                    unsafe { pf_player_failed(u32::from(format.codec.bit())) };
+                }
             }
         }
     }
-    with(|s| s.player.as_mut().is_some_and(Player::take_ask))
+    with(|s| Wants {
+        key: s.player.as_mut().is_some_and(Player::take_ask),
+        size: s.wants_size.take(),
+    })
 }
 
 /// How the player decodes, once it has said.
@@ -465,13 +566,15 @@ fn build() {
 
 /// Destroy the player, if one is built. A player left alive keeps one of the TV's two hardware
 /// decoders, so closing it is not enough: `EMSSRemove` is what frees the decoder.
-fn destroy() -> bool {
+fn destroy() {
     let Some(b) = with(|s| {
         // From here on its callbacks belong to no player.
         s.number += 1;
-        s.built.take()
+        let built = s.built.take()?;
+        s.destroyed = Some(Instant::now());
+        Some(built)
     }) else {
-        return false;
+        return;
     };
     let user = null_mut();
     // SAFETY: plain calls on the handles `build` made, each used for the last time here; a handle
@@ -490,5 +593,4 @@ fn destroy() -> bool {
         }
         EMSSRemove(b.source);
     }
-    true
 }

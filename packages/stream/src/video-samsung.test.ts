@@ -155,3 +155,25 @@ test("a codec the player gives up is replaced by the other ones, 10 bits still o
     assert.deepEqual(offers, [[0x06, 2, 0]]);
   });
 });
+
+test("a size the host keeps too large is dialled again as the page's own, once", () => {
+  onPage({ tizen: {}, tizentvwasm: toolkit }, () => {
+    const { engine, mod } = hello();
+    let dials = 0;
+    const gone: number[] = [];
+    Object.assign(engine, {
+      origin: "https://host",
+      streamed: { width: 3360, height: 1440, fps: 60, page: [2520, 1080] },
+      state: { kind: "streaming" },
+      dialBox: () => dials++,
+      stopSession() {},
+      undecodable: (codec: number) => gone.push(codec),
+    });
+    mod.__pfPlayer!.redial();
+    const { streamed } = engine as unknown as { streamed: unknown };
+    assert.deepEqual(streamed, { width: 2520, height: 1080, fps: 60, page: [2520, 1080] });
+    assert.equal(dials, 1);
+    mod.__pfPlayer!.redial();
+    assert.deepEqual([dials, gone.length], [1, 1], "nothing smaller to dial: the codec is given up");
+  });
+});
