@@ -4,6 +4,7 @@ import { PadKeys, type PadSample, REPEAT_AFTER_MS, REPEAT_EVERY_MS } from "./pad
 
 const A = 0;
 const B = 1;
+const SELECT = 8;
 const UP = 12;
 const DOWN = 13;
 const RIGHT = 15;
@@ -93,4 +94,18 @@ test("what is held when the pads come back presses nothing until it is pressed a
   assert.deepEqual(at(3000, pad([A, DOWN, B])), ["+Escape"]);
   assert.deepEqual(at(3016, pad([DOWN])), ["-Escape"]);
   assert.deepEqual(at(3032, pad([A, DOWN])), ["+Enter"]);
+});
+
+test("a button pressed with another held is a shortcut's, until it is let go of", () => {
+  const { at } = clocked();
+  assert.deepEqual(at(0, pad([SELECT])), []);
+  assert.deepEqual(at(16, pad([SELECT, A])), []);
+  assert.deepEqual(at(32, pad([A])), []);
+  assert.deepEqual(at(48, pad()), []);
+  assert.deepEqual(at(64, pad([A])), ["+Enter"]);
+  // Down before the other one: still held, and still let go of.
+  assert.deepEqual(at(80, pad([A, SELECT])), []);
+  assert.deepEqual(at(96, pad([SELECT])), ["-Enter"]);
+  // Another pad's buttons are no part of it.
+  assert.deepEqual(at(112, pad([SELECT]), pad([B])), ["+Escape"]);
 });

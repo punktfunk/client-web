@@ -46,7 +46,7 @@ test("Select + A opens the menu; the exit chord releases input, or held ends the
   (pipe as unknown as { arrive(g: Gamepad): void }).arrive(g);
   const frame = (ms: number, ...held: number[]) => {
     g = pad(...held);
-    pipe.poll();
+    pipe.poll(false);
     now += ms;
   };
   try {
@@ -77,6 +77,104 @@ test("Select + A opens the menu; the exit chord releases input, or held ends the
     performance.now = realNow;
     delete (navigator as { getGamepads?: unknown }).getGamepads;
   }
+});
+
+/** Pads whose every state the host is sent: a frame gives who has them and what each one holds. */
+const handOver = (pads: number) => {
+  const sent: string[][] = Array.from({ length: pads }, () => []);
+  const fired: string[] = [];
+  // As the wire has it: a state that repeats is not sent again.
+  const _pf_gamepad = (i: number, buttons: number, ...rest: number[]) => {
+    const state = [buttons.toString(16), ...rest.map((v) => v || 0)].join(",");
+    if (sent[i]!.at(-1) !== state) sent[i]!.push(state);
+  };
+  const pipe = new InputPipe({ _pf_gamepad, _pf_gamepad_arrival: () => {}, ...PAD_KIND } as never, {} as HTMLCanvasElement, {
+    streamWidth: 1920,
+    streamHeight: 1080,
+    pointer: "absolute",
+    deadzone: 0.05,
+    shortcuts: WEB,
+    onShortcut: (action) => fired.push(action),
+  });
+  const at = (i: number, held: number[], x = 0) => ({ ...pad(...held), index: i, axes: [x, 0, 0, 0] }) as unknown as Gamepad;
+  for (let i = 0; i < pads; i++) (pipe as unknown as { arrive(g: Gamepad): void }).arrive(at(i, []));
+  const frame = (page: boolean, ...held: Array<number[] | [number[], number]>) => {
+    const now = held.map((h, i) => (Array.isArray(h[0]) ? at(i, h[0], h[1] as number) : at(i, h as number[])));
+    Object.defineProperty(navigator, "getGamepads", { value: () => now, configurable: true });
+    try {
+      pipe.poll(page);
+    } finally {
+      delete (navigator as { getGamepads?: unknown }).getGamepads;
+    }
+  };
+  return { sent, fired, frame, pipe };
+};
+
+const B = 1, LT = 6;
+const REST = "0,0,0,0,0,0,0";
+
+test("the page takes the pads: the host sees each one at rest, once, whatever is held", () => {
+  const { sent, frame } = handOver(2);
+  frame(false, [[A, LT], 1], [B]);
+  assert.deepEqual(sent, [["1000,32767,0,0,0,255,0"], ["2000,0,0,0,0,0,0"]]);
+  frame(true, [[A, LT], 1], [B]);
+  frame(true, [[A, B, LT], -1], [LB]);
+  frame(true, [], []);
+  assert.deepEqual(sent.map((s) => s.slice(1)), [[REST], [REST]]);
+});
+
+test("the page gives the pads back: what is held reaches the host only once pressed again", () => {
+  const { sent, frame } = handOver(2);
+  frame(true, [], [A]);
+  // B closes the menu, and the host's first look at the pads has it down already.
+  frame(false, [B, LT], [A]);
+  frame(false, [B, LT, RB], [A]);
+  frame(false, [RB], []);
+  assert.deepEqual(sent, [[REST, "200,0,0,0,0,0,0"], [REST]], "RB is new, so it goes out; B, the trigger and the other pad's A do not");
+  frame(false, [B, LT], [A]);
+  assert.deepEqual([sent[0]!.at(-1), sent[1]!.at(-1)], ["2000,0,0,0,0,255,0", "1000,0,0,0,0,0,0"]);
+});
+
+test("a stick held as the pads come back steers the game at once", () => {
+  const { sent, frame } = handOver(1);
+  frame(true, [[], 1]);
+  frame(false, [[B], 1]);
+  assert.deepEqual(sent[0], [REST, "0,32767,0,0,0,0,0"]);
+});
+
+test("a lost focus does not turn a kept button into a press", () => {
+  const { sent, frame, pipe } = handOver(1);
+  frame(true, [B]);
+  frame(false, [B]);
+  (pipe as unknown as { press(b: number): void; release(): void }).release();
+  frame(false, [B]);
+  assert.deepEqual(sent[0], [REST]);
+  frame(false, []);
+  frame(false, [B]);
+  assert.equal(sent[0]!.at(-1), "2000,0,0,0,0,0,0");
+});
+
+test("Select + A opens the menu and closes it, and the host hears neither A", () => {
+  const { sent, fired, frame } = handOver(1);
+  frame(false, [SELECT]);
+  frame(false, [SELECT, A]);
+  assert.deepEqual(fired, ["ring"]);
+  frame(true, [SELECT, A]);
+  frame(true, [SELECT]);
+  frame(true, [SELECT, A]);
+  assert.deepEqual(fired, ["ring", "ring"]);
+  frame(false, [SELECT, A]);
+  frame(false, [SELECT]);
+  frame(false, []);
+  assert.deepEqual(sent[0], ["20,0,0,0,0,0,0", REST]);
+});
+
+test("a held-back chord let go of as the pads come back sends no late tap", () => {
+  const { sent, frame } = handOver(1);
+  frame(true, [LB, RB, START, SELECT]);
+  frame(false, [LB, RB, START]);
+  frame(false, []);
+  assert.deepEqual(sent[0], [REST]);
 });
 
 /** A pad whose actuator records what it was asked to play. */
