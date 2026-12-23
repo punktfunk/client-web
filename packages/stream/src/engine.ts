@@ -18,7 +18,8 @@ import { chipText, updateNotice } from "./access.ts";
 import type { PunktfunkModule } from "./emscripten.ts";
 import { DeviceRefused, fingerprintOf, Host, type LibraryEntry, VersionSkew } from "./host.ts";
 import * as pf from "./pf-connect.ts";
-import { type Decodable, decodableCodecs, decodeSupported, hdrDisplay, planeBackend, VideoPipe, webgpuUsable } from "./video.ts";
+import { type Decodable, decodableCodecs, decodeSupported, hdrDisplay, planeBackend, VideoPipe, type VideoSink, webgpuUsable } from "./video.ts";
+import { SAMSUNG_CODECS, samsungPlayer, SamsungVideo } from "./video-samsung.ts";
 import { InputPipe, padByte, playRumble } from "./input.ts";
 import { type Action, type Device, resolve, Shortcuts } from "./shortcuts.ts";
 import { AudioPipe, type AudioSnapshot, opusHead, playableChannels } from "./audio.ts";
@@ -319,7 +320,7 @@ export class Engine {
   /** The management API over the plane, for a target that `fetch` cannot reach. Opened once the
    *  plane is known and checked; closed with the connection. */
   private tunnel: TunnelFetch | null = null;
-  private video: VideoPipe | null = null;
+  private video: VideoSink | null = null;
   private input: InputPipe | null = null;
   private audio: AudioPipe | null = null;
   private mic: MicPipe | null = null;
@@ -434,14 +435,15 @@ export class Engine {
    * video, so a consumer says so instead of connecting and showing black.
    */
   static async create(opts: EngineOptions): Promise<Engine> {
-    if (!decodeSupported()) {
+    const player = samsungPlayer();
+    if (!player && !decodeSupported()) {
       throw new Error(words.browser_cannot_decode());
     }
     // WebTransport and the device key exist only there; plain http on a LAN address is not one.
     if (!isSecureContext) {
       throw new Error(words.browser_needs_https());
     }
-    const [mod, codecs, channels, gpu] = await Promise.all([loadModule(), decodableCodecs(), playableChannels(), webgpuUsable()]);
+    const [mod, codecs, channels, gpu] = await Promise.all([loadModule(), player ? SAMSUNG_CODECS : decodableCodecs(), playableChannels(), webgpuUsable()]);
     return new Engine(mod, opts, codecs, channels, gpu);
   }
 
@@ -855,13 +857,15 @@ export class Engine {
   /** Send `Hello`, with the video plane up to take what answers it. */
   private hello(opts: StreamOptions): void {
     // Off the decoder's own callback: the restart closes that decoder.
-    this.video ??= new VideoPipe(
-      this.mod,
-      this.opts.videoCanvas,
-      this.tunable.videoBackend,
-      () => setTimeout(() => this.restartInSdr(), 0),
-      (codec) => this.undecodable(codec),
-    );
+    this.video ??= samsungPlayer()
+      ? new SamsungVideo(this.mod, this.opts.videoCanvas, (codec) => this.undecodable(codec))
+      : new VideoPipe(
+          this.mod,
+          this.opts.videoCanvas,
+          this.tunable.videoBackend,
+          () => setTimeout(() => this.restartInSdr(), 0),
+          (codec) => this.undecodable(codec),
+        );
     this.video.attach();
     // A page already fullscreen locks the keyboard again for this stream, as `fullscreen` does.
     if (globalThis.document?.fullscreenElement) void keyboardLock()?.lock?.()?.catch(() => {});

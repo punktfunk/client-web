@@ -338,6 +338,25 @@ mergeInto(LibraryManager.library, {
     Module.__pfOnRumble(pad, low, high, lt, rt, ms);
   },
 
+  // --- Samsung's player -----------------------------------------------------------------------
+  //
+  // The page's half of `rust/emss.rs`: the `<video>` is the page's, everything the toolkit does
+  // with it goes through Samsung's own glue (`vendor/samsung/`).
+  pf_player_element: function (): void {
+    if (Module.__pfPlayer) Module.__pfPlayer.element();
+  },
+
+  pf_player_detach: function (): void {
+    if (Module.__pfPlayer) Module.__pfPlayer.detach();
+  },
+
+  pf_player_failed: function (codec: number): void {
+    // After the pump returns, as `pf_refused`: the engine tears the session down in answer.
+    queueMicrotask(function () {
+      if (Module.__pfPlayer) Module.__pfPlayer.failed(codec);
+    });
+  },
+
   pf_video_au: function (ptr: number, len: number, ptsUs: number, key: number, flags: number): void {
     if (!Module.__pfOnAccessUnit) return;
     // A view, not a copy: `EncodedVideoChunk` copies its data as it is built, which `submit` does

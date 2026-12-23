@@ -546,6 +546,10 @@ export class VideoPipe {
   }
 }
 
+/** What the engine asks of whatever shows the video: `VideoPipe` here, `SamsungVideo` on a TV
+ *  with Samsung's player. */
+export type VideoSink = Pick<VideoPipe, "attach" | "present" | "snapshot" | "setDynamicRange" | "close">;
+
 /** Can this engine decode what a punktfunk host sends? Checked before dialling, so an engine
  *  without WebCodecs says so rather than connecting and showing black. */
 export function decodeSupported(): boolean {

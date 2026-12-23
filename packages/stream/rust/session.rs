@@ -15,6 +15,8 @@
 
 use crate::abr::Abr;
 use crate::credential;
+use crate::emss;
+use crate::player::{Decoding, Format};
 use crate::recovery::{self, Ask, Freeze, Step};
 use crate::transport::{send_feedback, WebTransportDatagrams};
 use punktfunk_core::client::FeedbackOut;
@@ -173,6 +175,20 @@ impl Client {
             cursor_flags: 0,
             pending: 0,
             asked: None,
+        }
+    }
+
+    /// The decoder can resume only on an IDR: hold the picture, and ask for one now.
+    fn request_keyframe(&mut self) {
+        let now = Instant::now();
+        self.freeze.step(true, |g| g.arm(now));
+        self.pending_rfi = None;
+        if self.phase == Phase::Live {
+            self.last_ask = Some(now);
+            send_feedback(&self.asks.ask(None, true, now));
+            if let Some(abr) = self.abr.as_mut() {
+                abr.on_keyframe_ask(self.freeze.starved());
+            }
         }
     }
 }
@@ -773,7 +789,7 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
                         abr.on_mode(r.mode);
                     }
                     // SAFETY: plain integers to a JavaScript function that returns before this does.
-                    unsafe { video_config(c) };
+                    unsafe { video_config(c, r.mode.refresh_hz) };
                 }
             }
         }
@@ -898,7 +914,7 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
             c.phase = Phase::Live;
             send(&Ready {});
             // SAFETY: plain integers to a JavaScript function that returns before this does.
-            unsafe { video_config(c) };
+            unsafe { video_config(c, welcome.mode.refresh_hz) };
             println!(
                 "punktfunk-web: session live, codec {} at {}x{}",
                 welcome.codec.as_str(),
@@ -913,10 +929,11 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
     }
 }
 
-/// Drain the ring, FEC-check and reassemble it, and hand each finished access unit to the page;
-/// the media arrives unsealed, so nothing is decrypted here. Send the host the recovery asks and
-/// the bitrate driver's report windows, and play whatever rumble is due. Returns how many units
-/// were delivered. Called as datagrams land, once per burst, and once per `requestAnimationFrame`.
+/// Drain the ring, FEC-check and reassemble it, and hand each finished access unit to the page, or
+/// to Samsung's player; the media arrives unsealed, so nothing is decrypted here. Send the host
+/// the recovery asks and the bitrate driver's report windows, and play whatever rumble is due.
+/// Returns how many units were delivered. Called as datagrams land, once per burst, and once per
+/// `requestAnimationFrame`.
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_session_pump() -> u32 {
     crate::rumble::pump();
@@ -924,6 +941,13 @@ pub extern "C" fn pf_session_pump() -> u32 {
         let mut c = c.borrow_mut();
         if c.phase != Phase::Live {
             return 0;
+        }
+        let samsung = emss::on();
+        if samsung {
+            if emss::tick() {
+                c.request_keyframe();
+            }
+            c.decoder_accel = emss::decoding().map_or(0, accel);
         }
         let Client {
             session,
@@ -974,21 +998,28 @@ pub extern "C" fn pf_session_pump() -> u32 {
                 receipts.pop_front();
             }
             receipts.push_back((frame.pts_ns / 1000, frame.received_ns));
-            let key = i32::from(crate::keyframe::is_keyframe(&frame.data, codec));
-            // SAFETY: the page reads `len` bytes at `ptr` and returns before this does; `frame`
-            // owns the buffer for the whole call. R3: what crosses is the encoded access unit,
-            // never a decoded pixel. Whole µs, as WebCodecs keeps a timestamp and the page looks
-            // each frame's flags up by it.
-            unsafe {
-                pf_video_au(
-                    frame.data.as_ptr(),
-                    frame.data.len() as u32,
-                    (frame.pts_ns / 1000) as f64,
-                    key,
-                    frame.flags,
-                )
-            };
+            let key = crate::keyframe::is_keyframe(&frame.data, codec);
             delivered += 1;
+            if samsung {
+                // The player shows every picture it decodes, so a unit it took is a unit shown.
+                if emss::feed(&frame.data, key, frame.pts_ns / 1000) {
+                    freeze.step(false, |g| g.on_decoded(frame.flags, key, Instant::now()));
+                }
+            } else {
+                // SAFETY: the page reads `len` bytes at `ptr` and returns before this does; `frame`
+                // owns the buffer for the whole call. R3: what crosses is the encoded access unit,
+                // never a decoded pixel. Whole µs, as WebCodecs keeps a timestamp and the page looks
+                // each frame's flags up by it.
+                unsafe {
+                    pf_video_au(
+                        frame.data.as_ptr(),
+                        frame.data.len() as u32,
+                        (frame.pts_ns / 1000) as f64,
+                        i32::from(key),
+                        frame.flags,
+                    )
+                };
+            }
             if delivered >= 240 {
                 break; // a burst this large means the page is behind; let it draw.
             }
@@ -1064,19 +1095,15 @@ pub extern "C" fn pf_gate_no_output() {
 /// picture.
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_request_keyframe() {
-    CLIENT.with(|c| {
-        let c = &mut *c.borrow_mut();
-        let now = Instant::now();
-        c.freeze.step(true, |g| g.arm(now));
-        c.pending_rfi = None;
-        if c.phase == Phase::Live {
-            c.last_ask = Some(now);
-            send_feedback(&c.asks.ask(None, true, now));
-            if let Some(abr) = c.abr.as_mut() {
-                abr.on_keyframe_ask(c.freeze.starved());
-            }
-        }
-    });
+    CLIENT.with(|c| c.borrow_mut().request_keyframe());
+}
+
+/// A [`Decoding`] as [`pf_video_decoder`] says it.
+fn accel(decoding: Decoding) -> u32 {
+    match decoding {
+        Decoding::Hardware => 1,
+        Decoding::Software => 2,
+    }
 }
 
 /// Unix ms from the page's `Date.now()`, the clock `SystemTime` reads here, as ns.
@@ -1145,12 +1172,12 @@ pub extern "C" fn pf_hud_drain(skipped: u32) {
         snap.auto_rate = c.bitrate_kbps == 0;
         (snap.width, snap.height, snap.refresh_hz) = (c.width, c.height, c.fps);
         snap.codec = c.codec.map_or("", Codec::label).into();
+        let decoder = if emss::on() { "Samsung" } else { "WebCodecs" };
         snap.decoder = match c.decoder_accel {
-            1 => "WebCodecs, hardware",
-            2 => "WebCodecs, software",
-            _ => "WebCodecs",
-        }
-        .into();
+            1 => format!("{decoder}, hardware"),
+            2 => format!("{decoder}, software"),
+            _ => decoder.into(),
+        };
         let rtt = crate::transport::rtt_us();
         snap.rtt_us = (rtt > 0).then_some(rtt);
         hud::quality(&snap, &mut c.quality);
@@ -1218,11 +1245,11 @@ pub extern "C" fn pf_session_phase() -> u32 {
     })
 }
 
-/// Point the page's decoder and plane at what the host now sends.
+/// Point the page's decoder and plane, or Samsung's player, at what the host now sends at `hz`.
 ///
 /// # Safety
 /// Calls into JavaScript with plain integers; nothing is borrowed across the call.
-unsafe fn video_config(c: &Client) {
+unsafe fn video_config(c: &Client, hz: u32) {
     // SAFETY: plain integers to a JavaScript function that returns before this does.
     unsafe {
         pf_video_config(
@@ -1234,6 +1261,15 @@ unsafe fn video_config(c: &Client) {
             u32::from(c.full_range),
         )
     };
+    if let Some(codec) = c.codec {
+        emss::configure(Format {
+            codec,
+            width: c.width,
+            height: c.height,
+            hz,
+            depth: c.depth,
+        });
+    }
 }
 
 #[cfg(test)]

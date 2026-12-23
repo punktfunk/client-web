@@ -129,6 +129,11 @@ export interface PunktfunkModule {
   _pf_hud_quality(): number;
   /** How the decoder that works runs, for the overlay: `0` unknown, `1` hardware, `2` software. */
   _pf_video_decoder?(accel: number): void;
+  /** Samsung's player takes the video of the sessions that follow (`1`), or is destroyed and
+   *  leaves it to the page (`0`). */
+  _pf_player_on?(on: number): void;
+  /** Samsung's player showed the picture whose packet was stamped `pts` seconds, in Unix ms. */
+  _pf_player_shown?(pts: number, shownMs: number): void;
   /** Format the last window at `tier` (0–3) in the Advanced vocabulary or not; byte length. */
   _pf_hud_text(tier: number, advanced: number): number;
   /** Where `_pf_hud_text` left its bytes: `<role>\t<text>\n` per line. */
@@ -233,6 +238,15 @@ export interface PunktfunkModule {
   ) => void;
   /** One access unit. The bytes are copied out of wasm memory before this is called. */
   __pfOnAccessUnit?: (data: Uint8Array, ptsUs: number, key: boolean, flags: number) => void;
+  /** The page's half of Samsung's player, while `_pf_player_on(1)` holds. */
+  __pfPlayer?: {
+    /** Put a fresh `<video id="pf-player">` in the page. */
+    element(): void;
+    /** Take it off its source and out of the page. */
+    detach(): void;
+    /** The TV cannot show this `CODEC_*` bit. */
+    failed(codec: number): void;
+  };
   /** One thing the console raised, as JSON: a bridge event or `{"cmd": ConsoleCmd}`. */
   __pfOnConsole?: (json: string) => void;
   /** One Opus frame, in order, for the page's decoder. */

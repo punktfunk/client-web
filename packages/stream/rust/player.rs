@@ -1,0 +1,547 @@
+//! Samsung's hardware player on a TV, as a state machine: what it waits for, what it wants done
+//! next, and which access units it takes. Pure, so it is tested off wasm; `emss.rs` makes the
+//! calls into Samsung's toolkit.
+//!
+//! The toolkit fixes the order. A source is put on a `<video>`, reports closed, takes its track,
+//! opens, asks for playback while the open is pending, and takes packets once the track is open.
+
+use punktfunk_core::quic::Codec;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// How long a player may take to open its track. The first one of an app run takes up to 3 s.
+const OPEN_BUDGET: Duration = Duration::from_secs(10);
+
+/// The pause before a player that follows another. The TV has two hardware decoders, and the
+/// destroyed player's must be free again or the next one decodes in software.
+pub const REST: Duration = Duration::from_millis(500);
+
+/// This long fed without a fault, and the next fault rebuilds the player again.
+const SOUND_SECS: u64 = 10;
+
+/// Refused packets, each answered with a key frame, before the player counts as broken.
+const REFUSALS: u32 = 10;
+
+/// Fed frames whose capture time is kept for the picture shown later: 4 s at 60 Hz.
+const FED: usize = 256;
+
+/// The toolkit's results for a track configuration the TV does not take: channel layout, codec,
+/// frame rate, resolution, MIME type, sample format, the whole.
+const CONFIG_REFUSED: std::ops::RangeInclusive<i32> = 22..=28;
+
+/// What the host said it sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Format {
+    pub codec: Codec,
+    pub width: u32,
+    pub height: u32,
+    pub hz: u32,
+    pub depth: u8,
+}
+
+/// H.264 levels as `(level_idc, frame size, macroblocks a second)`, Table A-1. The first row is
+/// the level a TV played 1080p60 with.
+const H264_LEVELS: [(u32, u64, u64); 6] = [
+    (0x32, 22_080, 589_824),
+    (0x33, 36_864, 983_040),
+    (0x34, 36_864, 2_073_600),
+    (0x3C, 139_264, 4_177_920),
+    (0x3D, 139_264, 8_355_840),
+    (0x3E, 139_264, 16_711_680),
+];
+
+/// HEVC levels as `(general_level_idc, luma picture size, luma samples a second)`, Table A.8. The
+/// first row is the level a TV played 1080p60 with.
+const HEVC_LEVELS: [(u32, u64, u64); 7] = [
+    (123, 2_228_224, 133_693_440),
+    (150, 8_912_896, 267_386_880),
+    (153, 8_912_896, 534_773_760),
+    (156, 8_912_896, 1_069_547_520),
+    (180, 35_651_584, 1_069_547_520),
+    (183, 35_651_584, 2_139_095_040),
+    (186, 35_651_584, 4_278_190_080),
+];
+
+impl Format {
+    /// The track's MIME type, its level the lowest listed one that holds this size and rate.
+    /// `None` for a stream this player is not offered for.
+    pub fn mime(&self) -> Option<String> {
+        if self.depth > 8 {
+            return None;
+        }
+        let level = |rows: &[(u32, u64, u64)], area: u64| {
+            let rate = area * u64::from(self.hz);
+            let fits = rows.iter().find(|r| area <= r.1 && rate <= r.2);
+            fits.or(rows.last()).map_or(0, |r| r.0)
+        };
+        let codec = match self.codec {
+            Codec::H264 => {
+                let blocks = |px: u32| u64::from(px.div_ceil(16));
+                let area = blocks(self.width) * blocks(self.height);
+                format!("avc1.6400{:02X}", level(&H264_LEVELS, area))
+            }
+            Codec::H265 => {
+                let area = u64::from(self.width) * u64::from(self.height);
+                format!("hev1.1.6.L{}.B0", level(&HEVC_LEVELS, area))
+            }
+            Codec::Av1 | Codec::PyroWave => return None,
+        };
+        Some(format!("video/mp4; codecs=\"{codec}\""))
+    }
+
+    fn hz(&self) -> f64 {
+        f64::from(self.hz.max(1))
+    }
+}
+
+/// How a player decodes, as it says itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decoding {
+    Hardware,
+    Software,
+}
+
+/// What the toolkit reports. Codes are its own results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    SourceClosed,
+    /// The answer to adding the track, `0` for yes.
+    TrackAdded(i32),
+    OpenPending,
+    /// The track takes packets, stamped with this session.
+    TrackOpen {
+        session: i32,
+        decoding: Option<Decoding>,
+    },
+    TrackClosed,
+    SessionChanged(i32),
+    /// A packet did not reach the decoder.
+    AppendFailed(i32),
+    /// A call the player needs failed, or the player stopped with an error.
+    Failed(i32),
+}
+
+/// What an event asks for at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    AddTrack,
+    Open,
+    Play,
+}
+
+/// What a tick asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Build a player.
+    Start,
+    /// Destroy this one.
+    Stop,
+    /// Destroy this one and tell the page the codec cannot be shown.
+    GiveUp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// No player; one is built at this time.
+    Due(Instant),
+    /// Waiting for the source to report closed, since this time.
+    Attaching(Instant),
+    /// Waiting for the track to open, since this time.
+    Opening(Instant),
+    Open,
+    /// Unusable: a tick destroys it, and builds another or gives up.
+    Broken {
+        last: bool,
+    },
+    GivenUp,
+}
+
+/// How a packet is stamped, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stamp {
+    pub pts: f64,
+    pub duration: f64,
+    pub session: i32,
+}
+
+pub struct Player {
+    format: Format,
+    stage: Stage,
+    session: i32,
+    decoding: Option<Decoding>,
+    /// A fresh decoder starts on a key frame, and so does one that missed a packet.
+    need_key: bool,
+    /// The host is owed an ask for that key frame.
+    ask: bool,
+    /// Frames fed to this player. Packets are stamped by count, one frame apart, so a pause in
+    /// the capture times never becomes a wait in the player.
+    fed: u64,
+    /// The last frames' capture times in µs, the newest at the back.
+    captured: VecDeque<u64>,
+    /// Players that broke since one last ran for `SOUND_SECS`.
+    faults: u32,
+    /// Key frames asked for since then because a packet was refused.
+    refusals: u32,
+}
+
+impl Player {
+    /// A player for `format`, built at `at`.
+    pub fn new(format: Format, at: Instant) -> Player {
+        Player {
+            format,
+            stage: Stage::Due(at),
+            session: 0,
+            decoding: None,
+            need_key: true,
+            ask: false,
+            fed: 0,
+            captured: VecDeque::with_capacity(FED),
+            faults: 0,
+            refusals: 0,
+        }
+    }
+
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
+    pub fn decoding(&self) -> Option<Decoding> {
+        self.decoding
+    }
+
+    /// Fold what the toolkit reported.
+    pub fn on(&mut self, event: Event, now: Instant) -> Option<Call> {
+        match (event, self.stage) {
+            (Event::SourceClosed, Stage::Attaching(_)) => {
+                self.stage = Stage::Opening(now);
+                return Some(Call::AddTrack);
+            }
+            (Event::TrackAdded(0), Stage::Opening(_)) => return Some(Call::Open),
+            (Event::OpenPending, Stage::Opening(_)) => return Some(Call::Play),
+            // The TV does not take this format, so another player would not either.
+            (Event::TrackAdded(code), Stage::Opening(_)) if CONFIG_REFUSED.contains(&code) => {
+                self.stage = Stage::Broken { last: true };
+            }
+            (Event::TrackAdded(_) | Event::Failed(_), stage) if stage.has_player() => self.fault(),
+            (Event::TrackOpen { session, decoding }, Stage::Opening(_)) => {
+                self.stage = Stage::Open;
+                self.session = session;
+                (self.need_key, self.ask) = (true, true);
+                self.decodes(decoding);
+            }
+            (Event::TrackClosed, Stage::Open) => self.stage = Stage::Opening(now),
+            (Event::SessionChanged(id), _) => self.session = id,
+            // One lost packet, one ask: the session repeats an ask the host does not answer.
+            (Event::AppendFailed(_), Stage::Open) if !self.need_key => {
+                (self.need_key, self.ask) = (true, true);
+                self.refusals += 1;
+                if self.refusals > REFUSALS {
+                    self.fault();
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// How the player says it decodes. Software means no hardware decoder was free, and falls
+    /// behind the stream: a fault.
+    pub fn decodes(&mut self, decoding: Option<Decoding>) {
+        if self.stage != Stage::Open || decoding.is_none() {
+            return;
+        }
+        self.decoding = decoding;
+        if decoding == Some(Decoding::Software) {
+            self.fault();
+        }
+    }
+
+    fn fault(&mut self) {
+        self.faults += 1;
+        self.stage = Stage::Broken {
+            last: self.faults > 1,
+        };
+    }
+
+    /// Whether to ask the host for a key frame now. Says so once.
+    pub fn take_ask(&mut self) -> bool {
+        std::mem::take(&mut self.ask)
+    }
+
+    /// The next thing to do at `now`. Called until it answers `None`.
+    pub fn tick(&mut self, now: Instant) -> Option<Step> {
+        match self.stage {
+            Stage::Due(at) if now >= at => {
+                self.stage = Stage::Attaching(now);
+                self.session = 0;
+                self.decoding = None;
+                self.need_key = true;
+                self.fed = 0;
+                self.captured.clear();
+                self.refusals = 0;
+                Some(Step::Start)
+            }
+            Stage::Attaching(since) | Stage::Opening(since) if now >= since + OPEN_BUDGET => {
+                self.fault();
+                self.tick(now)
+            }
+            Stage::Broken { last: false } => {
+                self.stage = Stage::Due(now + REST);
+                Some(Step::Stop)
+            }
+            Stage::Broken { last: true } => {
+                self.stage = Stage::GivenUp;
+                Some(Step::GiveUp)
+            }
+            _ => None,
+        }
+    }
+
+    /// How to stamp this access unit, captured at `captured_us`. `None`: the player does not take
+    /// it, because its track is not open or it waits for a key frame.
+    pub fn feed(&mut self, key: bool, captured_us: u64) -> Option<Stamp> {
+        if self.stage != Stage::Open || (self.need_key && !key) {
+            return None;
+        }
+        self.need_key = false;
+        let pts = self.fed as f64 / self.format.hz();
+        self.fed += 1;
+        if self.fed % (SOUND_SECS * u64::from(self.format.hz.max(1))) == 0 {
+            (self.faults, self.refusals) = (0, 0);
+        }
+        if self.captured.len() == FED {
+            self.captured.pop_front();
+        }
+        self.captured.push_back(captured_us);
+        Some(Stamp {
+            pts,
+            duration: 1.0 / self.format.hz(),
+            session: self.session,
+        })
+    }
+
+    /// The capture time in µs of the picture on screen, from the stamp its packet carried.
+    pub fn captured_us(&self, pts: f64) -> Option<u64> {
+        let frame = (pts * self.format.hz()).round() as u64;
+        let back = usize::try_from(self.fed.checked_sub(frame)?).ok()?;
+        self.captured
+            .get(self.captured.len().checked_sub(back)?)
+            .copied()
+    }
+}
+
+impl Stage {
+    fn has_player(self) -> bool {
+        matches!(self, Stage::Attaching(_) | Stage::Opening(_) | Stage::Open)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HD: Format = Format {
+        codec: Codec::H265,
+        width: 1920,
+        height: 1080,
+        hz: 60,
+        depth: 8,
+    };
+    const INVALID_RESOLUTION: i32 = 25;
+    const HARDWARE: Event = Event::TrackOpen {
+        session: 3,
+        decoding: Some(Decoding::Hardware),
+    };
+    const SOFTWARE: Event = Event::TrackOpen {
+        session: 3,
+        decoding: Some(Decoding::Software),
+    };
+
+    /// Take a due player through the toolkit's events up to `open`.
+    fn open(p: &mut Player, now: Instant, open: Event) {
+        assert_eq!(p.tick(now), Some(Step::Start));
+        assert_eq!(p.on(Event::SourceClosed, now), Some(Call::AddTrack));
+        assert_eq!(p.on(Event::TrackAdded(0), now), Some(Call::Open));
+        assert_eq!(p.on(Event::OpenPending, now), Some(Call::Play));
+        assert_eq!(p.on(open, now), None);
+    }
+
+    fn mime(codec: Codec, width: u32, height: u32, hz: u32) -> String {
+        let f = Format {
+            codec,
+            width,
+            height,
+            hz,
+            depth: 8,
+        };
+        f.mime().unwrap()
+    }
+
+    #[test]
+    fn the_level_fits_the_size_and_rate() {
+        for (w, h, hz, level) in [
+            (1280, 720, 60, 123),
+            (1920, 1080, 60, 123),
+            (1920, 1080, 120, 150),
+            (2560, 1440, 60, 150),
+            (3440, 1440, 60, 153),
+            (3840, 2160, 60, 153),
+            (3840, 2160, 120, 156),
+            (15360, 8640, 120, 186),
+        ] {
+            let want = format!("video/mp4; codecs=\"hev1.1.6.L{level}.B0\"");
+            assert_eq!(mime(Codec::H265, w, h, hz), want, "{w}x{h}@{hz}");
+        }
+        for (w, h, hz, level) in [
+            (1920, 1080, 60, "32"),
+            (2560, 1440, 60, "33"),
+            (3840, 2160, 60, "34"),
+        ] {
+            let want = format!("video/mp4; codecs=\"avc1.6400{level}\"");
+            assert_eq!(mime(Codec::H264, w, h, hz), want, "{w}x{h}@{hz}");
+        }
+    }
+
+    #[test]
+    fn a_stream_this_player_is_not_offered_for_has_no_track() {
+        assert_eq!(Format { depth: 10, ..HD }.mime(), None);
+        let codec = Codec::Av1;
+        assert_eq!(Format { codec, ..HD }.mime(), None);
+    }
+
+    /// Packets start on a key frame once the track is open, one frame apart, whatever the capture
+    /// times do; and a shown picture's stamp finds its capture time again.
+    #[test]
+    fn packets_start_on_a_key_frame_and_count_frames() {
+        let now = Instant::now();
+        let mut p = Player::new(HD, now);
+        assert_eq!(p.feed(true, 1), None, "no player yet");
+        open(&mut p, now, HARDWARE);
+        assert!(p.take_ask(), "the stream's first key frame went by");
+        assert!(!p.take_ask(), "asked once");
+        assert_eq!(p.feed(false, 2), None, "a delta first");
+        let first = p.feed(true, 1_000).unwrap();
+        assert_eq!((first.pts, first.session), (0.0, 3));
+        assert_eq!(p.on(Event::SessionChanged(4), now), None);
+        let second = p.feed(false, 2_000_000).unwrap();
+        assert_eq!((second.pts, second.session), (1.0 / 60.0, 4));
+        assert_eq!(p.captured_us(first.pts), Some(1_000));
+        assert_eq!(p.captured_us(second.pts), Some(2_000_000));
+        assert_eq!(p.captured_us(2.0 / 60.0), None, "never fed");
+        for i in 0..FED as u64 {
+            assert!(p.feed(false, i).is_some());
+        }
+        assert_eq!(p.captured_us(first.pts), None, "no longer kept");
+        assert_eq!(p.captured_us(2.0 / 60.0), Some(0));
+    }
+
+    #[test]
+    fn a_lost_packet_waits_for_a_key_frame() {
+        let now = Instant::now();
+        let mut p = Player::new(HD, now);
+        open(&mut p, now, HARDWARE);
+        p.take_ask();
+        assert!(p.feed(true, 0).is_some());
+        for _ in 0..3 {
+            assert_eq!(p.on(Event::AppendFailed(29), now), None);
+        }
+        assert!(p.take_ask());
+        assert_eq!(p.feed(false, 1), None);
+        p.on(Event::AppendFailed(29), now);
+        assert!(!p.take_ask(), "still waiting for the one asked for");
+        assert!(p.feed(true, 2).is_some());
+    }
+
+    #[test]
+    fn a_player_that_refuses_every_key_frame_is_broken() {
+        let now = Instant::now();
+        let mut p = Player::new(HD, now);
+        open(&mut p, now, HARDWARE);
+        for i in 0..=u64::from(REFUSALS) {
+            assert_eq!(p.tick(now), None);
+            assert!(p.feed(true, i).is_some());
+            p.on(Event::AppendFailed(36), now);
+        }
+        assert_eq!(p.tick(now), Some(Step::Stop));
+    }
+
+    /// Software decoding destroys the player and builds one more after a rest; software again
+    /// gives the codec up.
+    #[test]
+    fn software_decoding_rebuilds_once_then_gives_up() {
+        let now = Instant::now();
+        let mut p = Player::new(HD, now);
+        open(&mut p, now, SOFTWARE);
+        assert_eq!(p.feed(true, 0), None);
+        assert_eq!(p.tick(now), Some(Step::Stop));
+        assert_eq!(p.tick(now), None, "the decoder needs its rest");
+        open(&mut p, now + REST, SOFTWARE);
+        assert_eq!(p.tick(now + REST), Some(Step::GiveUp));
+        assert_eq!(p.tick(now + OPEN_BUDGET * 2), None, "said once");
+        assert_eq!(p.decoding(), Some(Decoding::Software));
+    }
+
+    /// A mode read later counts as well.
+    #[test]
+    fn software_found_after_the_open_is_a_fault_too() {
+        let now = Instant::now();
+        let mut p = Player::new(HD, now);
+        let unknown = Event::TrackOpen {
+            session: 0,
+            decoding: None,
+        };
+        open(&mut p, now, unknown);
+        p.decodes(None);
+        assert_eq!(p.tick(now), None, "a player that does not say plays on");
+        p.decodes(Some(Decoding::Software));
+        assert_eq!(p.tick(now), Some(Step::Stop));
+    }
+
+    #[test]
+    fn a_size_the_tv_refuses_gives_up_at_once() {
+        let now = Instant::now();
+        let mut p = Player::new(HD, now);
+        assert_eq!(p.tick(now), Some(Step::Start));
+        p.on(Event::SourceClosed, now);
+        p.on(Event::TrackAdded(INVALID_RESOLUTION), now);
+        assert_eq!(p.tick(now), Some(Step::GiveUp));
+    }
+
+    /// A player that never opens is rebuilt, then given up: the stream never hangs on it.
+    #[test]
+    fn a_player_that_never_opens_is_given_up() {
+        let mut now = Instant::now();
+        let mut p = Player::new(HD, now);
+        assert_eq!(p.tick(now), Some(Step::Start));
+        now += OPEN_BUDGET;
+        assert_eq!(p.tick(now), Some(Step::Stop));
+        now += REST;
+        assert_eq!(p.tick(now), Some(Step::Start));
+        p.on(Event::SourceClosed, now);
+        now += OPEN_BUDGET;
+        assert_eq!(p.tick(now), Some(Step::GiveUp));
+    }
+
+    /// Ten seconds of pictures earn the next fault its own rebuild, and a track the TV closes
+    /// opens again on a key frame.
+    #[test]
+    fn a_player_that_ran_well_is_rebuilt_again() {
+        let mut now = Instant::now();
+        let mut p = Player::new(HD, now);
+        open(&mut p, now, SOFTWARE);
+        assert_eq!(p.tick(now), Some(Step::Stop));
+        now += REST;
+        open(&mut p, now, HARDWARE);
+        for i in 0..SOUND_SECS * 60 {
+            assert!(p.feed(i == 0, i).is_some());
+        }
+        p.on(Event::TrackClosed, now);
+        assert_eq!(p.feed(true, 0), None);
+        p.take_ask();
+        p.on(HARDWARE, now);
+        assert!(p.take_ask());
+        assert_eq!(p.feed(false, 0), None);
+        p.on(Event::Failed(2), now);
+        assert_eq!(p.tick(now), Some(Step::Stop));
+    }
+}
