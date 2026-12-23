@@ -331,8 +331,9 @@ function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: L
   };
   const onKey = (e: KeyboardEvent<HTMLUListElement>) => {
     const tile = e.target as HTMLElement;
-    // The arrows are the focus engine's (`focus/engine.ts`): it also reaches a tile's Hide button.
-    if (!view || !tile.matches("[data-tile]") || (e.key !== "Home" && e.key !== "End")) return;
+    // Up and Down go from cover to cover, one press a row. Left, Right and what leaves the grid
+    // are the focus engine's (`focus/engine.ts`), which reaches a Hide button from the top row.
+    if (!view || !tile.matches("[data-tile]") || e.key === "ArrowLeft" || e.key === "ArrowRight") return;
     const next = tileFor(e.key, placeOf(tile), view.cols, entries.length);
     if (next === undefined) return;
     e.preventDefault();
