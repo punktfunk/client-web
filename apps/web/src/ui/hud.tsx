@@ -135,7 +135,7 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
         {/* How to leave, once, as the stream starts; the captured-pointer line below says it then. */}
         {screen.exitHint && !stats.pointerCaptured && (
           <motion.div key="exit-hint" {...RISE} className="pointer-events-none fixed inset-x-0 bottom-[6%] flex justify-center px-inset">
-            <span className="animate-[pf-exit-hint_6s_forwards] rounded-full bg-card/95 px-4 py-2 text-sm">{screen.exitHint}</span>
+            <span className="pf-exit-hint rounded-full bg-card/95 px-4 py-2 text-sm">{screen.exitHint}</span>
           </motion.div>
         )}
         {/* The host's word on a launch that did not give the player their game, or on this
@@ -150,7 +150,7 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
             this only says so. */}
         {stats.pointerCaptured && (
           <motion.div key="captured" {...RISE} className="pointer-events-none fixed inset-x-0 bottom-[12%] flex justify-center">
-            <span className="animate-[pf-exit-hint_6s_forwards] rounded-full bg-card/95 px-4 py-2 text-sm">
+            <span className="pf-exit-hint rounded-full bg-card/95 px-4 py-2 text-sm">
               <Keyed text={m.browser_mouse_captured({ keys: KEY_SLOT })} cap="Esc" />
             </span>
           </motion.div>

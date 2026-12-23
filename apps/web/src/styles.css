@@ -209,7 +209,8 @@
 }
 
 /* The exit hint and the captured-pointer line: six seconds on screen, the last 0.6 fading, as on
-   every client. */
+   every client. The captured-pointer line leaves by this animation alone, so the rules below
+   that stop animations keep it, as a cut instead of a fade. */
 @keyframes pf-exit-hint {
   0%,
   90% {
@@ -217,5 +218,26 @@
   }
   100% {
     opacity: 0;
+  }
+}
+
+.pf-exit-hint {
+  animation: pf-exit-hint 6s forwards;
+}
+
+/* Reduced motion. Motion's own animations follow the setting by `MotionConfig`. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition: none !important;
+  }
+  :not(.pf-exit-hint),
+  ::before,
+  ::after {
+    animation: none !important;
+  }
+  .pf-exit-hint {
+    animation-timing-function: step-end;
   }
 }
