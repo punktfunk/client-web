@@ -134,7 +134,7 @@ type ScreenBody =
        *  sheet and the running title wait for a connection. */
       offline?: boolean;
       entries: LibraryEntry[];
-      /** Object URLs by entry id, filled in as art arrives. */
+      /** Object URLs by entry id, filled in as the covers a tile asked for arrive (`wantCover`). */
       art: Map<string, string>;
       /** What the host is running right now, when something is. */
       running?: string;
@@ -233,6 +233,9 @@ export interface Actions {
    *  caller names it. The shelf follows a yes at once. Resolves to whether the host took it
    *  and the line to say. */
   setHidden(entry: LibraryEntry, hidden: boolean, as?: { id: string; name: string }): Promise<{ done: boolean; notice: string }>;
+  /** A tile that shows `entry` waits for its cover, which arrives in the screen's `art`. The tile
+   *  calls the function this returns once it has the cover or leaves the page. */
+  wantCover(entry: LibraryEntry): () => void;
   /** Open what the shelf's profile hides, read afresh, or close it. */
   openHidden(on: boolean): void;
   /** Ask again who plays on a host: its card's Switch profile. */

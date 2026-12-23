@@ -63,6 +63,7 @@ import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { apiText } from "./words.ts";
 import { ConsoleUi } from "./ui/console.ts";
+import { CoverReads } from "./ui/cover-reads.ts";
 import { noop, WebShell } from "./ui/shell.tsx";
 import { type Live, liveGame } from "./running.ts";
 import type { HostCard, HostTools, ProfileCard, Screen, Tab, Ui } from "./ui/types.ts";
@@ -128,6 +129,11 @@ class App {
   private readonly art = new Map<string, string>();
   /** The covers being read for this shelf, so a redraw does not read one twice. */
   private readonly artReading = new Set<string>();
+  /** The covers that did not load. Each is read again once the shelf's titles are. */
+  private readonly artMissing = new Set<string>();
+  /** The covers the library page's tiles wait for, this shelf's only: a read that hangs on one host
+   *  must not hold up another's. */
+  private covers = this.coverReads();
   /** Data URLs of the profile pictures read so far, by their path on the host. */
   private readonly pictures = new Map<string, string>();
   private libraryFor: string | null = null;
@@ -248,6 +254,7 @@ class App {
       pickProfile: (id) => this.pickProfile(id),
       unlock: (secret, stay) => this.unlock(secret, stay),
       setHidden: (entry, hidden, as) => this.setHidden(entry, hidden, as),
+      wantCover: (entry) => this.covers.want(entry),
       openHidden: (on) => void this.openHidden(on),
       switchProfile: (origin) => this.switchProfile(origin),
       forget: (origin) => this.forget(origin),
@@ -465,6 +472,8 @@ class App {
         this.watchRunning(s);
         // A load under way starts its own watch from its own seq.
         if (!this.libraryLoading) this.resumeWatch(s);
+        // Tiles kept from before the host was connected still wait for theirs.
+        this.covers.next();
         return this.showLibrary();
       }
       case "starting":
@@ -889,8 +898,7 @@ class App {
       if (this.libraryFor === s.origin) this.libraryLoading = false;
     }
     this.redrawLibrary();
-    // Art after the grid, per entry: the grid should appear before its covers do.
-    for (const entry of this.entries) this.readArt(s.host, s.origin, entry);
+    this.readShelfArt(s.host, s.origin);
   }
 
   /** Watch the shelf from `seq`, the first page's of the load that just landed, in place of any
@@ -938,19 +946,38 @@ class App {
     this.libraryError = undefined;
     this.libraryAt = Date.now();
     this.redrawLibrary();
-    for (const entry of this.entries) this.readArt(host, w.origin, entry);
+    this.readShelfArt(host, w.origin);
   }
 
-  /** Read `entry`'s cover for the shelf of `origin`, unless it is there or on its way. A cover
-   *  that arrives for another shelf, or twice, is released. */
-  private readArt(host: Host, origin: string, entry: LibraryEntry): void {
+  /** The covers of a shelf whose titles were just read, after its grid is drawn. The web shell's
+   *  tiles ask for theirs as they come near the screen. The console asks for none: it takes every
+   *  cover of the shelf. */
+  private readShelfArt(host: Host, origin: string): void {
+    this.artMissing.clear();
+    if (this.web) return this.covers.next();
+    for (const entry of this.entries) void this.readArt(host, origin, entry);
+  }
+
+  private coverReads(): CoverReads {
+    return new CoverReads((entry) => {
+      const host = this.shelfHost();
+      return host && this.libraryFor === this.currentShelf() ? this.readArt(host, this.libraryFor!, entry) : null;
+    });
+  }
+
+  /** Read `entry`'s cover for the shelf of `origin`. `null` when there is nothing to read: it is
+   *  there, on its way or missing. A cover that arrives for another shelf, or twice, is released. */
+  private readArt(host: Host, origin: string, entry: LibraryEntry): Promise<void> | null {
     const art = entry.art?.portrait ?? entry.art?.header;
-    if (!art || this.art.has(entry.id) || this.artReading.has(entry.id)) return;
+    if (!art || this.art.has(entry.id) || this.artReading.has(entry.id) || this.artMissing.has(entry.id)) return null;
     this.artReading.add(entry.id);
-    void host
+    // A cover that cannot load leaves its tile's placeholder. One cut off by a lost connection is
+    // not missing: it is read again once the host is back.
+    const missing = () => { if (this.libraryFor === origin && this.shelfHost() === host) this.artMissing.add(entry.id); };
+    return host
       .art(art)
       .then((url) => {
-        if (!url) return;
+        if (!url) return missing();
         if (this.libraryFor !== origin || this.art.has(entry.id)) {
           if (url.startsWith("blob:")) URL.revokeObjectURL(url);
           return;
@@ -958,8 +985,7 @@ class App {
         this.art.set(entry.id, url);
         this.redrawLibrary();
       })
-      // A cover that cannot load leaves its tile's placeholder.
-      .catch(() => {})
+      .catch(missing)
       .finally(() => this.artReading.delete(entry.id));
   }
 
@@ -1003,7 +1029,7 @@ class App {
       if (at < 0 && entry.store !== undefined) {
         this.entries.splice(Math.min(this.hidAt.get(entry.id) ?? this.entries.length, this.entries.length), 0, entry);
         const host = this.shelfHost();
-        if (host && this.libraryFor) this.readArt(host, this.libraryFor, entry);
+        if (host && this.libraryFor) void this.readArt(host, this.libraryFor, entry);
       } else if (at < 0) {
         this.libraryAt = 0;
       }
@@ -1231,6 +1257,8 @@ class App {
     }
     this.art.clear();
     this.artReading.clear();
+    this.artMissing.clear();
+    this.covers = this.coverReads();
   }
 
   // --- settings and the window ------------------------------------------------------------

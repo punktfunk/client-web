@@ -10,7 +10,7 @@ import type { HostCard, Screen } from "./types.ts";
 
 /** A poster, as a data URI. Real art is a fetch through the credential; the grid only needs
  *  something with the right aspect and enough colour to show the tile treatment. */
-const cover = (hue: number): string =>
+export const cover = (hue: number): string =>
   "data:image/svg+xml;utf8," +
   encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400">
@@ -36,6 +36,9 @@ const entries = [
   { ...entry("steam:bigpicture", "Steam Big Picture"), role: "launcher" },
 ] as LibraryEntry[];
 const art = new Map(entries.map((e, i) => [e.id, cover(i * 31)] as const));
+
+/** A large library, by the count of a real one. None of its covers has been read. */
+const many = Array.from({ length: 362 }, (_, i) => entry(`steam:${1000 + i}`, `${TITLES[i % TITLES.length]} ${i + 1}`));
 
 const stats = {
   origin: "https://192.168.1.25:47990",
@@ -111,6 +114,7 @@ export const SCREENS = {
   },
   "library": { kind: "library", origin, shelves, host: "living-room-pc", entries, art, running: "Hades", resume: entries[1]! },
   "library-profile": kidsShelf,
+  "library-large": { kind: "library", origin, shelves, host: "living-room-pc", entries: many, art: new Map(), hide: { name: "Kid" }, running: many[1]!.title, resume: many[1]! },
   "library-hidden": { ...kidsShelf, hidden: { name: "Kid", entries: kidsHidden } },
   "library-hidden-none": { ...kidsShelf, hidden: { name: "Kid", entries: [] } },
   "library-hidden-failed": { ...kidsShelf, hidden: { name: "Kid", failed: true } },

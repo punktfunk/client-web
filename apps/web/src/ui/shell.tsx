@@ -93,6 +93,7 @@ export const noop: Actions = {
   showDiagnostics() {}, openMenu() {}, fullscreen() {}, cycleStats() {}, toggleMic() {},
   consoleMode() {}, pickProfile() {}, switchProfile() {},
   unlock() {}, setHidden: async () => ({ done: false, notice: "" }), openHidden() {},
+  wantCover: () => () => {},
 };
 
 // --- the root ---------------------------------------------------------------------------
