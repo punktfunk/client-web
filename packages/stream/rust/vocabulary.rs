@@ -84,6 +84,8 @@ const NOT_READ: &[u64] = &[
     reg::MSG_CLOCK_ECHO,
     // The page has no start line yet.
     reg::MSG_START_STATUS,
+    // Sent only under `FEATURE_LIVE_CAPS`, which the page does not offer.
+    reg::MSG_SESSION_CAPS,
     // The page never turns the shared clipboard on.
     reg::MSG_CLIP_STATE,
     reg::MSG_CLIP_OFFER,

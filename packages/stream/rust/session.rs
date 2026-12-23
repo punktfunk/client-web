@@ -271,6 +271,8 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
                 refresh_mhz: 0,
             },
             exclude_codecs: 0,
+            // Set, it asks for HDR or SDR in place of a mode.
+            hdr: None,
             // The page shows the mode it asks for; it renders at no scale above it.
             view: None,
             // The page can't measure its glass or its monitor and never sent a size: the host
@@ -578,6 +580,7 @@ pub unsafe extern "C" fn pf_session_hello(
             platform: None,
             // A browser has no client certificate; it moves its key over the token exchange.
             rollover: None,
+            vr: None,
         });
         c.pending = 0;
         c.fps = fps;
