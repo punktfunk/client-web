@@ -38,7 +38,8 @@ const WALKS = [
   { story: "home-add", back: "setAdding(false)" },
   { story: "home-first-run", back: "nav" },
   { story: "library", back: "nav" },
-  { story: "library-profile", back: "nav" },
+  // Not `library-profile`: arrows reach a cover's Hide button from the top row only, since Up and
+  // Down move a row a press (`library.tsx`). Tab reaches each.
   { story: "library-hidden", back: "openHidden(false)" },
   { story: "library-loading", back: "nav" },
   { story: "library-none", back: "nav" },
