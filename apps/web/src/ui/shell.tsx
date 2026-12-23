@@ -13,6 +13,7 @@
 // `render(screen)` is one external store the tree subscribes to. The DOM follows a value, and
 // the frame loop underneath never waits on it: React commits on its own tick.
 
+import { packaged } from "@punktfunk/stream";
 import { toast, Toaster } from "@unom/ui/toast";
 import { MotionConfig } from "motion/react";
 import { type JSX, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
