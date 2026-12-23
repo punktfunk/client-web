@@ -1,6 +1,7 @@
 // The Library tab: one host's titles at a time — a shelf — as the macOS client lays them out.
 // The title this device left running leads, then a row of every paired host's desktop, then the
-// shelf's posters with a search that filters as it is typed. The arrow keys walk between tiles: a
+// shelf's posters with a search that filters as it is typed. On a couch the running title is a card
+// in the desktops' row, so the posters start higher. The arrow keys walk between tiles: a
 // grid someone can only tab through one tile at a time is not really a grid. The shelf's titles
 // as last read stay up while its host reconnects.
 
@@ -51,6 +52,7 @@ const TAP = { scale: 0.97 };
 
 export function Library({ screen, actions }: { screen: LibraryScreen; actions: Actions }): JSX.Element {
   const [query, setQuery] = useState("");
+  const couch = useForm().scale === "couch";
   if (screen.origin === null) {
     return (
       <Body>
@@ -102,27 +104,36 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
 
       {screen.shelves.length > 1 && <ShelfSwitcher shelves={screen.shelves} current={origin} actions={actions} />}
 
-      {resume.length > 0 && (
-        <section aria-label={m.lib_badge_running()} className="flex flex-col gap-3">
-          <h2 className="text-xs font-medium text-muted-foreground">{m.lib_badge_running()}</h2>
-          <Grid entries={resume} screen={screen} actions={actions} />
-        </section>
-      )}
+      {/* On a couch the running title and the desktops share one row, so the first screen shows a
+          whole row of games under them. */}
+      <div className={couch ? "flex gap-card" : "contents"}>
+        {resume.length > 0 && (
+          <section aria-label={m.lib_badge_running()} className="flex flex-col gap-3">
+            <h2 className="text-xs font-medium text-muted-foreground">{m.lib_badge_running()}</h2>
+            {couch ? (
+              resume.map((e) => <RunningCard key={e.id} entry={e} art={screen.art.get(e.id)} actions={actions} />)
+            ) : (
+              <Grid entries={resume} screen={screen} actions={actions} />
+            )}
+          </section>
+        )}
 
-      <section aria-label={m.lib_section_desktops()} className="flex flex-col gap-3">
-        <h2 className="text-xs font-medium text-muted-foreground">{m.lib_section_desktops()}</h2>
-        {/* A scroller clips everything past its box, rings and shadows included, so the row is
-            padded out to the page's gutters and back in again: it bleeds to the page's edge, as
-            the macOS shelf does, and nothing a card draws outside itself is cut off. */}
-        <Stagger
-          gap={ROW_GAP}
-          className="-mx-4 -my-6 flex snap-x gap-3 overflow-x-auto px-4 py-6 sm:-mx-10 sm:px-10"
-        >
-          {screen.shelves.map((h) => (
-            <DesktopTile key={h.origin} host={h} onPlay={() => actions.streamDesktop(h.origin)} />
-          ))}
-        </Stagger>
-      </section>
+        <section aria-label={m.lib_section_desktops()} className={cn("flex flex-col gap-3", couch && "min-w-0 flex-1")}>
+          <h2 className="text-xs font-medium text-muted-foreground">{m.lib_section_desktops()}</h2>
+          {/* A scroller clips everything past its box, rings and shadows included, so the row is
+              padded out to the page's gutters and back in again: it bleeds to the page's edge, as
+              the macOS shelf does, and nothing a card draws outside itself is cut off. On a couch
+              the running title stands beside it, so it bleeds as far as a focus ring needs. */}
+          <Stagger
+            gap={ROW_GAP}
+            className={cn("-my-6 flex snap-x gap-3 overflow-x-auto py-6", couch ? "-mx-3 px-3" : "-mx-4 px-4 sm:-mx-10 sm:px-10")}
+          >
+            {screen.shelves.map((h) => (
+              <DesktopTile key={h.origin} host={h} onPlay={() => actions.streamDesktop(h.origin)} />
+            ))}
+          </Stagger>
+        </section>
+      </div>
 
       <section aria-label={m.lib_section_games()} className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -208,6 +219,30 @@ function DesktopTile({ host, onPlay }: { host: HostCard; onPlay: () => void }): 
       </button>
     </Card>
   );
+}
+
+/** The running title on a couch: a card as low as the desktops beside it, its cover at one end.
+ *  Hiding the title stays with its tile among the games. */
+function RunningCard({ entry, art, actions }: { entry: LibraryEntry; art: string | undefined; actions: Actions }): JSX.Element {
+  useCover(entry, art, actions);
+  return (
+    <Card asChild interactive className="w-80! grow flex-row items-center gap-4 overflow-hidden pr-4 text-left">
+      <button type="button" onClick={() => actions.play(entry)} aria-label={entry.title}>
+        <span className="relative w-17 shrink-0 self-stretch bg-muted">
+          {art && <img src={art} alt="" decoding="async" className="absolute inset-0 size-full object-cover" />}
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold">{entry.title}</span>
+          <span className="block truncate text-xs text-muted-foreground">{tileMeta(entry)}</span>
+        </span>
+      </button>
+    </Card>
+  );
+}
+
+/** Wait for `entry`'s cover while it is not there and something on the page shows the title. */
+function useCover(entry: LibraryEntry, art: string | undefined, actions: Actions): void {
+  useEffect(() => (art ? undefined : actions.wantCover(entry)), [entry, art, actions]);
 }
 
 /** What a mounted grid measures: the columns CSS gave it, the height of a row with its gap, that
@@ -384,7 +419,7 @@ const Tile = memo(function Tile({
 }): JSX.Element {
   const [loaded, setLoaded] = useState(false);
   const [enters] = useState(() => entering.current);
-  useEffect(() => (art ? undefined : actions.wantCover(entry)), [entry, art, actions]);
+  useCover(entry, art, actions);
   return (
     <motion.li
       variants={TILE}
