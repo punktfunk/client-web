@@ -258,12 +258,14 @@ visitor to each host. `Dockerfile` and `deploy/` package it.
 | `src/ui/types.ts` | The `Screen` a UI renders and the `Actions` it may emit. The seam between the two interfaces. |
 | `src/ui/shell.tsx` | The web-native interface, on React: `WebShell` is one external store of `Screen`, a component per kind, one live region. The default. |
 | `src/ui/{home,sheets,library,hud,settings}.tsx` | The screens, one file per shape. `pieces.tsx` is what they share. |
+| `src/ui/focus/` | Arrow keys, a TV remote and a controller steer the web shell. `engine.ts` moves DOM focus and names the marks a page can carry; `nearest.ts` picks where an arrow goes, `back.ts` is what Back does on each screen, `pad.ts` turns a controller into keys. |
 | `src/components/stagger.tsx` | The console's on-mount cadence, kept in step with its file of the same name: every page is a cascade its cards arrive in one after another, and nothing from `@unom/ui` moves until a `<Stagger root>` above it says so. |
 | `src/ui/console.ts` | The gamepad interface: `pf-console-ui` on a canvas, through `engine.console`. `?ui=console`. |
 | `src/ui/cjk-font.ts` | The console's CJK faces: the slice that holds each character it reports it drew as a box, fetched once. |
 | `src/ui/{fixtures.ts,screens.stories.tsx}` | Every `Screen` as a fixture, and the stories both harnesses render from it. |
 | `src/components/ui/*` | `@unom/ui` adapted to this app's tokens once — the management console's arrangement, and its corrections. |
 | `tools/screenshots.mjs` | Every screen as a PNG, from the Storybook build, at a desktop and a phone width. CI attaches them to each run. |
+| `tools/focus-walk.mjs` | Steers every screen of the Storybook build by arrows, Back and a controller, and fails on a control nothing reaches. |
 | `src/styles.css` | Tailwind, and the brand token contract both `@unom/ui` and the shadcn vocabulary read. |
 
 `src/pf-glue.ts` is load-bearing, not a detail, and it has a constraint the others do not:
@@ -302,8 +304,8 @@ control, Tailwind on the shared brand tokens, and the console's own motion** —
 and a button there are one component on one palette, and a page here arrives the way a page
 there does: its cards one after another, the sidebar's entries rising in turn, a press answered
 at once. It carries one `aria-live` region every screen speaks through, focus
-lands on the field each screen is about, errors are `role="alert"`, and the library grid takes
-arrow keys — a grid someone can only tab through one tile at a time is not really a grid.
+lands on the field each screen is about, errors are `role="alert"`, and the arrow keys, a remote
+or a controller reach every control on every screen.
 
 ## The management API, done the way it is meant to be
 
@@ -337,6 +339,7 @@ npm run screenshots -w punktfunk-web     # after build-storybook: every screen a
 cd packages/stream && cargo test         # the credential ceremony against the host's own SPAKE2 role B
 cargo clippy --target wasm32-unknown-emscripten --all-targets -- -D warnings   # the Rust and its tests that only compile for wasm
 ./scripts/pack-gate.sh                   # after a build: the packed library in an empty Vite project
+npm run focus-walk -w punktfunk-web      # after build-storybook: every screen steered without a mouse
 npm run cjk-e2e -w punktfunk-web         # after a build: a Japanese host name fetches its font slices, a Latin one none
 ```
 
