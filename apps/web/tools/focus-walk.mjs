@@ -3,7 +3,8 @@
 // Arrows: from wherever a screen puts focus, press only arrow keys until every direction from every
 // stop has been tried, then compare what had focus with every enabled control on the screen. Back:
 // a fresh copy of the screen, one Back, and the action the page asked for. Controller: a pad drawn
-// up in the page moves, picks and goes back. Recovery: an element that leaves hands focus to its
+// up in the page moves, picks and goes back. Stream: it opens the menu over a stream, steers it and
+// closes it, and the host hears none of that. Recovery: an element that leaves hands focus to its
 // neighbour. Mouse: moving and clicking never focuses anything.
 // A control that no arrow reaches, or a Back that does something else, fails the run.
 //
@@ -110,11 +111,18 @@ function helpers() {
     },
     plug: () => {
       plugged = true;
-      dispatchEvent(new Event("gamepadconnected"));
+      dispatchEvent(Object.assign(new Event("gamepadconnected"), { gamepad: pad }));
     },
     hold: (index, pressed) => {
       pad.buttons[index].pressed = pressed;
+      pad.buttons[index].value = pressed ? 1 : 0;
     },
+    push: (x, y) => {
+      pad.axes[0] = x;
+      pad.axes[1] = y;
+    },
+    /** What a host would have been sent, by the story that has one. */
+    host: () => globalThis.__STORYBOOK_PREVIEW__.currentRender.story.initialArgs.host.mock.calls.map((args) => args.join()),
   };
 }
 
@@ -180,7 +188,7 @@ async function main() {
   await context.addInitScript(helpers);
   const open = async (walk) => {
     const page = await context.newPage();
-    await page.goto(`http://127.0.0.1:${port}/iframe.html?id=screens--${walk.story}&viewMode=story`, { waitUntil: "networkidle" });
+    await page.goto(`http://127.0.0.1:${port}/iframe.html?id=${walk.story.includes("--") ? walk.story : `screens--${walk.story}`}&viewMode=story`, { waitUntil: "networkidle" });
     await page.waitForSelector("[data-screen]");
     await page.waitForTimeout(400);
     await walk.open?.(page);
@@ -237,15 +245,17 @@ async function main() {
     });
   }
 
+  const tapOn = (page) => async (button, ms = 60) => {
+    await page.evaluate((b) => walk.hold(b, true), button);
+    await page.waitForTimeout(ms);
+    await page.evaluate((b) => walk.hold(b, false), button);
+    await page.waitForTimeout(60);
+    return page.evaluate(() => walk.focus());
+  };
+
   await attempt("controller", async () => {
     const page = await open({ story: "home" });
-    const tap = async (button, ms = 60) => {
-      await page.evaluate((b) => walk.hold(b, true), button);
-      await page.waitForTimeout(ms);
-      await page.evaluate((b) => walk.hold(b, false), button);
-      await page.waitForTimeout(60);
-      return page.evaluate(() => walk.focus());
-    };
+    const tap = tapOn(page);
     const ring = () => page.evaluate(() => document.activeElement.matches(":focus-visible"));
     // The mouse was here first: the page draws no ring for a click, and must for the pad.
     await page.mouse.move(700, 600);
@@ -271,6 +281,93 @@ async function main() {
     await tap(13, 750);
     const nav = await tap(1);
     say(!!nav?.nav, `controller: B on a root screen → "${nav?.name}"`);
+    await page.close();
+  });
+
+  await attempt("stream", async () => {
+    const page = await open({ story: "walk-stream--controller" });
+    const tap = tapOn(page);
+    const A = 0, B = 1, SELECT = 8, UP = 12, DOWN = 13, LEFT = 14, RIGHT = 15;
+    const hold = (button, on) => page.evaluate(([b, o]) => walk.hold(b, o), [button, on]);
+    const menu = () => page.evaluate(() => !!document.querySelector('[role="menu"]:not([inert])'));
+    /** What the host was sent since the last call. */
+    let heard = 0;
+    const news = async () => {
+      const all = await page.evaluate(() => walk.host());
+      return all.slice(heard, (heard = all.length)).join(" ");
+    };
+    const chord = async () => {
+      await hold(SELECT, true);
+      await page.waitForTimeout(60);
+      const at = await tap(A);
+      await hold(SELECT, false);
+      await page.waitForTimeout(60);
+      return at;
+    };
+    await page.evaluate(() => walk.plug());
+    await tap(A);
+    let said = await news();
+    say(said === "4096,0,0 0,0,0", `stream: A is the game's (${said})`);
+    await page.evaluate(() => walk.push(1, 0));
+    await page.waitForTimeout(60);
+    await news();
+    await chord();
+    said = await news();
+    say((await menu()) && said === "32,32767,0 0,32767,0 0,0,0", `stream: Select + A opens the menu, the host left at rest (${said})`);
+    await page.evaluate(() => walk.push(0, 0));
+    await page.waitForTimeout(60);
+
+    const controls = await page.evaluate(() => walk.controls());
+    const reached = new Set();
+    const along = async (button) => {
+      for (let was = null; ; ) {
+        const at = await tap(button);
+        if (at) reached.add(at.id);
+        if (!at || at.id === was) return;
+        was = at.id;
+      }
+    };
+    for (const way of [DOWN, UP, LEFT, RIGHT]) await along(way);
+    const missed = controls.filter(([id]) => !reached.has(id)).map(([, label]) => label);
+    say(missed.length === 0, `stream: the D-pad reaches ${controls.length - missed.length} of ${controls.length} controls${missed.length ? `, never: ${missed.join(" | ")}` : ""}`);
+
+    // The picture takes focus from a click, and keys sent there would be the host's.
+    await page.mouse.click(1400, 860);
+    await news();
+    const back = await tap(DOWN);
+    said = await news();
+    say(!!back && said === "", `stream: from the picture, down → "${back?.name}"${said && `, the host heard ${said}`}`);
+
+    for (let n = 0, at = back; n < 4 && at?.name !== "Settings"; n++) at = await tap(LEFT);
+    await tap(A);
+    const sheet = () => page.evaluate(() => !!document.querySelector('[role="dialog"]'));
+    const opened = await sheet();
+    await tap(DOWN);
+    await tap(B);
+    said = await news();
+    say(opened && !(await sheet()) && said === "", `stream: the settings open and close by controller${said && `, the host heard ${said}`}`);
+
+    await tap(DOWN);
+    const before = await page.evaluate(() => walk.calls().length);
+    await chord();
+    const did = await page.evaluate((n) => walk.calls().slice(n).join(" "), before);
+    said = await news();
+    say(!(await menu()) && did === "" && said === "", `stream: Select + A closes it and picks no row${did && `, but ${did}`}${said && `, the host heard ${said}`}`);
+
+    await chord();
+    await news();
+    await hold(B, true);
+    await page.waitForTimeout(60);
+    const shut = !(await menu());
+    // At once, while the menu still fades: the game's, and no row's.
+    await tap(A);
+    await hold(B, false);
+    await page.waitForTimeout(60);
+    said = await news();
+    say(shut && said === "4096,0,0 0,0,0", `stream: B closes it unheard, and the next A is the game's (${said})`);
+    await tap(B);
+    said = await news();
+    say(said === "8192,0,0 0,0,0", `stream: B pressed again is the game's (${said})`);
     await page.close();
   });
 
