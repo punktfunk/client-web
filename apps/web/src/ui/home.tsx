@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { m } from "../paraglide/messages.js";
 import { Body, PageHead } from "./frame.tsx";
+import { useSteer } from "./hints.tsx";
 import { bare, ErrorLine, labelOf, status, tileOf } from "./pieces.tsx";
 import type { Actions, HostCard, Screen } from "./types.ts";
 
@@ -32,9 +33,10 @@ const GRID = "m-0 grid list-none grid-cols-1 gap-card p-0 @lg:grid-cols-2 @3xl:g
 
 export function Home({ screen, actions }: { screen: HomeScreen; actions: Actions }): JSX.Element {
   const first = screen.hosts.length === 0;
+  const sub = useSteer() === "focus" ? m.console_home_title() : m.browser_hosts_sub();
   return (
     <Body>
-      <PageHead title={m.hosts_tab()} sub={first ? m.browser_hosts_sub_first() : m.browser_hosts_sub()}>
+      <PageHead title={m.hosts_tab()} sub={first ? m.browser_hosts_sub_first() : sub}>
         {!first && (
           <Button size="sm" variant="secondary" onClick={() => actions.setAdding(true)}>
             <Plus className="size-4" />

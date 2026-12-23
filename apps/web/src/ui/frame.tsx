@@ -5,6 +5,7 @@
 // press answers at once, and the pill behind the tab you are on slides across rather than
 // blinking out and back. Keep the variants in step with that file.
 
+import { packaged } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { Gamepad2, LibraryBig, type LucideIcon, Monitor, Settings } from "lucide-react";
 import { motion, stagger, type Variants } from "motion/react";
@@ -77,13 +78,16 @@ export function Frame({
               onClick={() => actions.navigate(t)}
             />
           ))}
-          <SidebarItem
-            icon={Gamepad2}
-            label={m.browser_nav_console()}
-            title={m.browser_nav_console_hint()}
-            className="mt-auto"
-            onClick={() => actions.consoleMode(true)}
-          />
+          {/* The packaged app has this interface alone. */}
+          {!packaged() && (
+            <SidebarItem
+              icon={Gamepad2}
+              label={m.browser_nav_console()}
+              title={m.browser_nav_console_hint()}
+              className="mt-auto"
+              onClick={() => actions.consoleMode(true)}
+            />
+          )}
         </motion.nav>
       </aside>
 

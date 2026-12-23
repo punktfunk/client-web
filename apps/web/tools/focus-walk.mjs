@@ -61,6 +61,7 @@ const WALKS = [
       await click(page, "Choose");
     },
   },
+  { story: "settings", name: "settings in the app", form: "tv", packaged: true, back: "openSettings(false)" },
   { story: "settings-streaming", back: "openSettings(false)" },
   { story: "pair", back: "back()" },
   { story: "unlock", back: "back()" },
@@ -410,6 +411,7 @@ async function main() {
     page = await open({ story: "home", form: "tv", packaged: true });
     await press(page, "Escape");
     is(await row(page), "OK Select, lucide-corner-down-left Quit", "the navigation in the app");
+    say((await page.getByText("Click a host").count()) === 0, "hints: Hosts asks for no click");
     await page.close();
 
     page = await open({ story: "pair", form: "tv" });

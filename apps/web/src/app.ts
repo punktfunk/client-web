@@ -1332,7 +1332,8 @@ class App {
    *  a click, which is the one moment the browser allows fullscreen. */
   private play(entry?: LibraryEntry, origin = this.currentShelf(), profile?: string): void {
     if (!origin) return;
-    if (this.web && this.prefs.fullscreen && !document.fullscreenElement) {
+    // A packaged app fills its screen already, and offers no such setting.
+    if (this.web && !packaged() && this.prefs.fullscreen && !document.fullscreenElement) {
       this.fullscreened = true;
       this.engine.fullscreen(true);
     }
