@@ -1,14 +1,14 @@
-// The shortcuts contract. `shortcut-vectors.json` is punktfunk's `clients/shared/shortcut-vectors.json`
-// at c86b0c9e90fc9c11bd3405e37953551aede24067, copied verbatim; the Rust, Swift and Kotlin twins
-// replay the same file. A case that fails here is reported there, never edited here.
+// The shortcuts contract. Punktfunk's `clients/shared/shortcut-vectors.json`, read from the pinned
+// checkout; the Rust, Swift and Kotlin twins replay the same file. A case that fails here is
+// reported there, never edited here.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import { buttonBit, type Client, defaults, Engine, keyVk, type Out, resolve, Shortcuts } from "./shortcuts.ts";
 
 type Case = Record<string, any>;
-const VECTORS = JSON.parse(readFileSync(new URL("./shortcut-vectors.json", import.meta.url), "utf8")) as Record<string, { cases: Case[] }>;
+const VECTORS = sharedVectors("shortcut-vectors.json") as Record<string, { cases: Case[] }>;
 const blob = (bindings: unknown) => JSON.stringify({ v: 1, bindings });
 /** Every case run, by section: the vectors' own counts. */
 const ran: Record<string, number> = {};

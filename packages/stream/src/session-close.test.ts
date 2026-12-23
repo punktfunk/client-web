@@ -1,9 +1,10 @@
-// The class cases of `session-end-vectors.json`, which core, Swift and Kotlin replay too. This
-// page has no class of its own to compare: each case names the end the page gives that class.
+// The class cases of Punktfunk's `clients/shared/session-end-vectors.json`, which core, Swift and
+// Kotlin replay too. This page has no class of its own to compare: each case names the end the page
+// gives that class.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import type { Host } from "./host.ts";
 import { NEVER_OPENED, type SessionEnd, sessionEnd } from "./session-close.ts";
 import { english, useEnglish } from "./words.testing.ts";
@@ -16,7 +17,7 @@ interface Case {
   reject: string | null;
   expect: string;
 }
-const { class_cases } = JSON.parse(readFileSync(new URL("./session-end-vectors.json", import.meta.url), "utf8")) as { class_cases: Case[] };
+const { class_cases } = sharedVectors("session-end-vectors.json") as { class_cases: Case[] };
 
 const over = (id: string): SessionEnd => ({ kind: "over", message: english(id)! });
 const HOST = {} as Host;

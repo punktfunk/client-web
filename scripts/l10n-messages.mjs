@@ -8,42 +8,17 @@
 // `apps/web/project.inlang/settings.json`. The shipped list has one source: `locales.json`. A
 // language the monorepo has not shipped is a draft and is not copied.
 
-import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkout } from "../packages/stream/src/checkout.testing.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const stream = join(root, "packages", "stream");
 const web = join(root, "apps", "web");
 const PARTS = ["common", "client", "browser", "host"];
 
-function cargo(...args) {
-  const run = spawnSync("cargo", args, { cwd: stream, encoding: "utf8", maxBuffer: 1 << 28 });
-  if (run.status !== 0) {
-    throw new Error(`cargo ${args[0]} failed${run.error ? `: ${run.error.message}` : `\n${run.stderr}`}`);
-  }
-  return run.stdout;
-}
-
-/** `pf-l10n`'s directory in the checkout the stream package's lock resolves. */
-function l10nDir() {
-  const metadata = () => JSON.parse(cargo("metadata", "--manifest-path", join(stream, "Cargo.toml"), "--format-version", "1", "--offline"));
-  let meta;
-  try {
-    meta = metadata();
-  } catch {
-    // The checkout is not in Cargo's cache yet.
-    cargo("fetch", "--manifest-path", join(stream, "Cargo.toml"), "--locked");
-    meta = metadata();
-  }
-  const pkg = meta.packages.find((p) => p.name === "pf-l10n");
-  if (!pkg) throw new Error("pf-l10n is not in packages/stream's dependency graph");
-  return dirname(pkg.manifest_path);
-}
-
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
-const crate = l10nDir();
+const crate = join(checkout(), "l10n");
 const { source, shipped } = read(join(crate, "locales.json"));
 const locales = [...new Set([source, ...shipped])];
 

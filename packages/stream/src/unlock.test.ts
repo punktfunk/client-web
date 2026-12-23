@@ -1,11 +1,10 @@
-// `profile-unlock-vectors.json` is punktfunk's `clients/shared/profile-unlock-vectors.json` at
-// 7ff5eeeedcd8c3fad7be45ab57ca7023dced9259, copied verbatim. The client's rules replay here:
-// `unlock_words`, `gate`, `after_refusal`, `pins`. `messages`, `refused` and
-// `challenge_answers` pin what an unlock key signs, and this page holds no key.
+// Punktfunk's `clients/shared/profile-unlock-vectors.json`, read from the pinned checkout. The
+// client's rules replay here: `unlock_words`, `gate`, `after_refusal`, `pins`. `messages`,
+// `refused` and `challenge_answers` pin what an unlock key signs, and this page holds no key.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import { afterRefusal, passwordProblem, pinDigits, unlockForm, unlockGate, unlockNeed, type UnlockNeed } from "./unlock.ts";
 
 interface Vectors {
@@ -14,7 +13,7 @@ interface Vectors {
   after_refusal: { need: UnlockNeed; holds_key: boolean; sent: boolean; gate: string }[];
   pins: { typed: string; sent?: string; error?: string }[];
 }
-const vectors = JSON.parse(readFileSync(new URL("./profile-unlock-vectors.json", import.meta.url), "utf8")) as Vectors;
+const vectors = sharedVectors("profile-unlock-vectors.json") as Vectors;
 
 test("an unlock word reads as its need and the prompt's form", () => {
   assert.ok(vectors.unlock_words.length > 0);
