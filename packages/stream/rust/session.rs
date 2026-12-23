@@ -36,7 +36,7 @@ use punktfunk_core::quic::{
     CursorShape, Hello, LaunchOutcome, LinkFacts, PairChallenge, PairResult, PipelineGap,
     Reconfigure, Reconfigured, Refused, SetBitrate,
 };
-use punktfunk_core::reanchor::GateVerdict;
+use punktfunk_core::reanchor::{AuAdmission, GateVerdict};
 use punktfunk_core::session::{MediaV2, Session};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -113,6 +113,8 @@ struct Client {
     /// The shared post-loss freeze: the page withholds decoded frames until the stream
     /// re-anchors, as every native client does. It knows whether the page raised it.
     freeze: Freeze,
+    /// What Samsung's player is kept from after a loss.
+    admission: AuAdmission,
     /// The frame index the next access unit should carry; a jump is a loss.
     next_index: Option<u32>,
     /// A lost range not yet asked for (the throttle held it), widened by later gaps.
@@ -164,6 +166,7 @@ impl Client {
             text: String::new(),
             quality: hud::QualityState::default(),
             freeze: Freeze::default(),
+            admission: AuAdmission::default(),
             next_index: None,
             pending_rfi: None,
             asks: FeedbackOut::default(),
@@ -895,6 +898,7 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
     c.access_secs = welcome.expires_in_secs;
     c.access_seq = c.access_seq.wrapping_add(1);
     c.freeze = Freeze::default();
+    c.admission = AuAdmission::default();
     c.next_index = None;
     c.pending_rfi = None;
     c.asks = FeedbackOut::default();
@@ -956,6 +960,7 @@ pub extern "C" fn pf_session_pump() -> u32 {
             codec,
             frames,
             freeze,
+            admission,
             next_index,
             pending_rfi,
             last_ask,
@@ -967,6 +972,7 @@ pub extern "C" fn pf_session_pump() -> u32 {
             return 0;
         };
         let mut delivered = 0;
+        let mut want_keyframe = false;
         // `poll_frame` returns an error when the ring is empty, which is the non-blocking
         // contract rather than a failure — stop draining and come back next frame.
         while let Ok(frame) = session.poll_frame() {
@@ -978,17 +984,18 @@ pub extern "C" fn pf_session_pump() -> u32 {
                 continue;
             }
             // Frames are numbered consecutively: a jump is a lost frame, and everything after it
-            // predicts from a picture the decoder never got. Hold at once (the decoder still takes
-            // every frame, so a wave can heal it) and ask for the range.
-            match recovery::on_index(next_index, pending_rfi, frame.frame_index) {
-                Step::Deliver => {}
+            // predicts from a picture the decoder never got. Hold at once (the page's decoder still
+            // takes every frame, so a wave can heal it) and ask for the range.
+            let gap = match recovery::on_index(next_index, pending_rfi, frame.frame_index) {
+                Step::Deliver => 0,
                 Step::Gap(gap) => {
                     freeze.step(false, |g| {
                         g.arm_expecting_drops(Instant::now(), u64::from(gap))
                     });
+                    gap
                 }
                 Step::Straggler => continue,
-            }
+            };
             asks.on_frame(frame.frame_index, frame.flags);
             if let Some(abr) = abr.as_mut() {
                 abr.on_au(frame.flags);
@@ -1001,8 +1008,10 @@ pub extern "C" fn pf_session_pump() -> u32 {
             let key = crate::keyframe::is_keyframe(&frame.data, codec);
             delivered += 1;
             if samsung {
+                let step = recovery::admit(admission, frame.frame_index, gap, frame.flags, key);
+                want_keyframe |= step.ask_keyframe;
                 // The player shows every picture it decodes, so a unit it took is a unit shown.
-                if emss::feed(&frame.data, key, frame.pts_ns / 1000) {
+                if !step.withhold && emss::feed(&frame.data, key, frame.pts_ns / 1000) {
                     freeze.step(false, |g| g.on_decoded(frame.flags, key, Instant::now()));
                 }
             } else {
@@ -1030,7 +1039,7 @@ pub extern "C" fn pf_session_pump() -> u32 {
         // as RFI, which a capable host answers with a clean P or a wave instead of an IDR.
         let now = Instant::now();
         let dropped = session.stats().frames_dropped;
-        let want_keyframe = freeze.step(false, |g| g.poll(dropped, now));
+        want_keyframe |= freeze.step(false, |g| g.poll(dropped, now));
         let ask = recovery::pump_asks(want_keyframe, pending_rfi, last_ask, asks, now, |fb| {
             send_feedback(fb);
         });
