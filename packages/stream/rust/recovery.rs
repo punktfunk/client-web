@@ -2,9 +2,8 @@
 //! itself is `punktfunk_core::reanchor`; this is the frame-index bookkeeping around it, and who
 //! raised the hold.
 
-use punktfunk_core::packet::{
-    FLAG_SOF, RFI_MAX_RANGE, USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT,
-};
+use punktfunk_core::client::FeedbackOut;
+use punktfunk_core::packet::RFI_MAX_RANGE;
 use punktfunk_core::quic::v2::dgram::Feedback;
 use punktfunk_core::reanchor::ReanchorGate;
 use std::time::{Duration, Instant};
@@ -46,11 +45,6 @@ impl Freeze {
         self.own
     }
 }
-
-/// An open ask repeats this often: a feedback datagram can be lost.
-const REPEAT: Duration = Duration::from_millis(16);
-/// An ask nothing answered closes here; the hold's own re-ask takes over.
-const GIVE_UP: Duration = Duration::from_millis(500);
 
 /// Frames skipped when `got` is ahead of `expected`, else `None`. Indices wrap: a small
 /// forward difference is a gap, the top half of the space is a straggler already passed.
@@ -126,7 +120,7 @@ pub fn pump_asks(
     want_keyframe: bool,
     pending: &mut Option<(u32, u32)>,
     last_ask: &mut Option<Instant>,
-    asks: &mut Asks,
+    asks: &mut FeedbackOut,
     now: Instant,
     mut send: impl FnMut(&Feedback),
 ) -> Option<Ask> {
@@ -138,7 +132,11 @@ pub fn pump_asks(
     };
     if let Some(ask) = ask {
         *last_ask = Some(now);
-        send(&asks.ask(ask, now));
+        let range = match ask {
+            Ask::Keyframe => None,
+            Ask::Rfi(first, last) => Some((first, last)),
+        };
+        send(&asks.ask(range, range.is_none(), now));
     }
     if let Some(again) = asks.resend(now) {
         send(&again);
@@ -146,118 +144,10 @@ pub fn pump_asks(
     ask
 }
 
-/// The page's feedback datagrams: an ask number per recovery ask, and the levels every datagram
-/// carries, which are the last closed report window with its fields, the link rate and the
-/// shape. The host acts on each window number and ask number once, however many copies arrive.
-#[derive(Default)]
-pub struct Asks {
-    seq: u16,
-    newest: Option<u32>,
-    open: Option<Open>,
-    /// The last closed window: its number (`0` before the first) and fields.
-    report: Feedback,
-    link_kbps: u32,
-    shape: u8,
-}
-
-struct Open {
-    ask: Ask,
-    /// The newest frame when the ask went out: only a later one answers it.
-    after: Option<u32>,
-    next: Instant,
-    until: Instant,
-}
-
-impl Asks {
-    /// `ask` under a new number, replacing the open one.
-    pub fn ask(&mut self, ask: Ask, now: Instant) -> Feedback {
-        self.seq = self.seq.wrapping_add(1).max(1);
-        self.open = Some(Open {
-            ask,
-            after: self.newest,
-            next: now + REPEAT,
-            until: now + GIVE_UP,
-        });
-        self.feedback()
-    }
-
-    /// A frame arrived. A keyframe after the ask answers it, and so does an anchor after an RFI.
-    pub fn on_frame(&mut self, index: u32, flags: u32) {
-        if self.newest.is_none_or(|n| index_gap(n, index).is_some()) {
-            self.newest = Some(index);
-        }
-        let Some(o) = &self.open else { return };
-        let after = o.after.is_none_or(|a| index_gap(a, index).is_some());
-        let key = flags & u32::from(FLAG_SOF) != 0;
-        let anchor = flags & (USER_FLAG_RECOVERY_ANCHOR | USER_FLAG_RECOVERY_POINT) != 0;
-        if after && (key || (anchor && o.ask != Ask::Keyframe)) {
-            self.open = None;
-        }
-    }
-
-    /// The open ask again, once per [`REPEAT`] until a frame answers it or [`GIVE_UP`] passes.
-    pub fn resend(&mut self, now: Instant) -> Option<Feedback> {
-        let o = self.open.as_mut()?;
-        if now >= o.until {
-            self.open = None;
-            return None;
-        }
-        if now < o.next {
-            return None;
-        }
-        o.next = now + REPEAT;
-        Some(self.feedback())
-    }
-
-    /// One closed report window, numbered: `report` holds only its fields. It rides every
-    /// datagram until the next window closes.
-    pub fn window(&mut self, report: Feedback) -> Feedback {
-        self.report = Feedback {
-            window: self.report.window.wrapping_add(1).max(1),
-            ..report
-        };
-        self.feedback()
-    }
-
-    /// The link rate, a level. `Some` when it moved: one datagram tells the host at once.
-    pub fn link(&mut self, kbps: u32) -> Option<Feedback> {
-        (self.link_kbps != kbps).then(|| {
-            self.link_kbps = kbps;
-            self.feedback()
-        })
-    }
-
-    /// The frame shape, a level. `Some` when it moved: the page sends no per-frame datagram for
-    /// it to ride on.
-    pub fn shape(&mut self, shape: u8) -> Option<Feedback> {
-        (self.shape != shape).then(|| {
-            self.shape = shape;
-            self.feedback()
-        })
-    }
-
-    /// The levels, and the open ask if there is one.
-    fn feedback(&self) -> Feedback {
-        let mut fb = Feedback {
-            link_kbps: self.link_kbps,
-            shape: self.shape,
-            ..self.report
-        };
-        if let Some(o) = &self.open {
-            fb.ask = self.seq;
-            fb.keyframe = o.ask == Ask::Keyframe;
-            fb.invalidate = match o.ask {
-                Ask::Rfi(first, last) => Some((first, last)),
-                Ask::Keyframe => None,
-            };
-        }
-        fb
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use punktfunk_core::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR};
 
     #[test]
     fn a_gap_names_the_lost_range_until_it_is_asked() {
@@ -288,10 +178,12 @@ mod tests {
     /// then goes out under the next number.
     #[test]
     fn a_lost_range_is_asked_repeated_and_dropped_when_its_anchor_arrives() {
-        const PERIOD_MS: u64 = 16;
+        // One frame at 60 Hz, up to the next whole millisecond.
+        const PERIOD_MS: u64 = 17;
         let t0 = Instant::now();
         let (mut next, mut pending, mut last_ask) = (None, None, None);
-        let mut asks = Asks::default();
+        let mut asks = FeedbackOut::default();
+        asks.set_refresh(60);
         // One pump `ms` after the first: the frames that landed, then what it sends.
         let mut pump = |ms: u64, frames: &[(u32, u32)]| {
             for &(index, flags) in frames {
@@ -315,28 +207,6 @@ mod tests {
         assert_eq!(pump(1 + 3 * PERIOD_MS, &[anchor]), [], "answered");
         assert_eq!(pump(60, &[(18, 0)]), [], "inside the throttle");
         assert_eq!(pump(101, &[]), [(2, false, Some((17, 17)))]);
-    }
-
-    /// One number per ask, repeated until a later keyframe answers it.
-    #[test]
-    fn an_ask_repeats_until_a_later_keyframe() {
-        let t0 = Instant::now();
-        let mut asks = Asks::default();
-        asks.on_frame(7, 0);
-        let fb = asks.ask(Ask::Keyframe, t0);
-        assert_eq!((fb.ask, fb.keyframe, fb.invalidate), (1, true, None));
-        assert!(asks.resend(t0).is_none(), "not due yet");
-        assert_eq!(asks.resend(t0 + REPEAT).map(|f| f.ask), Some(1));
-        asks.on_frame(7, u32::from(FLAG_SOF));
-        assert!(
-            asks.resend(t0 + REPEAT * 2).is_some(),
-            "a frame before the ask answers nothing"
-        );
-        asks.on_frame(8, u32::from(FLAG_SOF));
-        assert!(asks.resend(t0 + REPEAT * 3).is_none(), "answered");
-        let rfi = asks.ask(Ask::Rfi(3, 5), t0);
-        assert_eq!((rfi.ask, rfi.invalidate), (2, Some((3, 5))));
-        assert!(asks.resend(t0 + GIVE_UP).is_none(), "given up");
     }
 
     /// A hold the page raised on an open gate asks as starved, its backstop re-ask too, until a
@@ -374,14 +244,6 @@ mod tests {
             .count();
         assert_eq!(trips, 1);
         assert!(f.starved(), "raised on an open gate");
-    }
-
-    /// Window numbers run from 1 and skip `0` when they wrap.
-    #[test]
-    fn the_window_number_skips_0() {
-        let mut asks = Asks::default();
-        asks.report.window = u32::MAX;
-        assert_eq!(asks.window(Feedback::default()).window, 1);
     }
 
     #[test]

@@ -15,8 +15,9 @@
 
 use crate::abr::Abr;
 use crate::credential;
-use crate::recovery::{self, Ask, Asks, Freeze, Step};
+use crate::recovery::{self, Ask, Freeze, Step};
 use crate::transport::{send_feedback, WebTransportDatagrams};
+use punktfunk_core::client::FeedbackOut;
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode, Role};
 use punktfunk_core::error::PunktfunkError;
 use punktfunk_core::hud::{self, StatsSnapshot, StatsVerbosity};
@@ -114,8 +115,9 @@ struct Client {
     next_index: Option<u32>,
     /// A lost range not yet asked for (the throttle held it), widened by later gaps.
     pending_rfi: Option<(u32, u32)>,
-    /// The recovery ask the host has not answered yet, repeated as feedback datagrams.
-    asks: Asks,
+    /// The feedback datagrams: the recovery ask the host has not answered yet, which repeats once
+    /// per frame, and the levels each one carries.
+    asks: FeedbackOut,
     last_ask: Option<Instant>,
     /// This device's grants and seconds of access left, from `Welcome` and then each
     /// `AccessUpdate`; `access_seq` counts them so the page reads each once.
@@ -162,7 +164,7 @@ impl Client {
             freeze: Freeze::default(),
             next_index: None,
             pending_rfi: None,
-            asks: Asks::default(),
+            asks: FeedbackOut::default(),
             last_ask: None,
             grants: 0,
             access_secs: 0,
@@ -766,6 +768,7 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
                 if r.accepted {
                     c.width = r.mode.width;
                     c.height = r.mode.height;
+                    c.asks.set_refresh(r.mode.refresh_hz);
                     if let Some(abr) = c.abr.as_mut() {
                         abr.on_mode(r.mode);
                     }
@@ -878,7 +881,8 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
     c.freeze = Freeze::default();
     c.next_index = None;
     c.pending_rfi = None;
-    c.asks = Asks::default();
+    c.asks = FeedbackOut::default();
+    c.asks.set_refresh(welcome.mode.refresh_hz);
     // The media arrives unsealed: WebTransport already encrypts it.
     let media = MediaV2 {
         clock_origin_ns: server.clock_origin_ns,
@@ -1047,7 +1051,7 @@ pub extern "C" fn pf_gate_no_output() {
         let now = Instant::now();
         if c.freeze.step(true, |g| g.on_no_output(now)) && c.phase == Phase::Live {
             c.last_ask = Some(now);
-            send_feedback(&c.asks.ask(Ask::Keyframe, now));
+            send_feedback(&c.asks.ask(None, true, now));
             if let Some(abr) = c.abr.as_mut() {
                 abr.on_keyframe_ask(c.freeze.starved());
             }
@@ -1067,7 +1071,7 @@ pub extern "C" fn pf_request_keyframe() {
         c.pending_rfi = None;
         if c.phase == Phase::Live {
             c.last_ask = Some(now);
-            send_feedback(&c.asks.ask(Ask::Keyframe, now));
+            send_feedback(&c.asks.ask(None, true, now));
             if let Some(abr) = c.abr.as_mut() {
                 abr.on_keyframe_ask(c.freeze.starved());
             }
