@@ -1,7 +1,7 @@
 // The overlay over a live picture. Out of the way by default — this is the screen someone came
 // for — and brought back by a pointer, a key or a tap, then hidden again.
 
-import { type HudCorner, type HudLine, packaged, tvBack } from "@punktfunk/stream";
+import { type HudCorner, type HudLine, tvBack } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { Maximize, Menu, MousePointer2, Settings } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -10,6 +10,7 @@ import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { m } from "../paraglide/messages.js";
+import { useForm } from "./form.ts";
 import { bare } from "./pieces.tsx";
 import type { Actions, Screen, SessionStats } from "./types.ts";
 
@@ -173,13 +174,13 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
  * `data-pf-keys` keeps the menu's keys on the page rather than the host.
  *
  * By remote: Back opened it and Back closes it, the arrows move between the rows, Enter picks.
- * On a TV the row focused first is Disconnect, which keeps the game: a Back-then-Enter by
+ * Steered by focus, the row focused first is Disconnect, which keeps the game: a Back-then-Enter by
  * reflex must not end what someone is playing.
  */
 function QuickMenu({ screen, actions }: { screen: Extract<Screen, { kind: "streaming" }>; actions: Actions }): JSX.Element {
   const [armed, setArmed] = useState(false);
   const [endArmed, setEndArmed] = useState(false);
-  const tv = packaged();
+  const keysFirst = useForm().steer === "focus";
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
       if (e.key === "Escape" || tvBack(e)) {
@@ -209,7 +210,7 @@ function QuickMenu({ screen, actions }: { screen: Extract<Screen, { kind: "strea
     >
       <Button
         role="menuitem"
-        autoFocus={!tv}
+        autoFocus={!keysFirst}
         variant={armed ? "destructive" : "ghost"}
         className={item}
         onClick={() => (armed ? actions.disconnect(true) : setArmed(true))}
@@ -227,7 +228,7 @@ function QuickMenu({ screen, actions }: { screen: Extract<Screen, { kind: "strea
           {endArmed ? m.lib_end_game_armed() : m.ring_end_game()}
         </Button>
       )}
-      <Button role="menuitem" autoFocus={tv} variant="ghost" className={item} onClick={() => actions.disconnect(false)}>
+      <Button role="menuitem" autoFocus={keysFirst} variant="ghost" className={item} onClick={() => actions.disconnect(false)}>
         {m.ring_disconnect_linger()}
       </Button>
       <Button role="menuitem" variant="ghost" className={item} onClick={() => actions.cycleStats()}>

@@ -1,5 +1,5 @@
 // The frame every screen but the stream sits in: the host console's sidebar on the left, the page
-// on the right. A 240 px sidebar from `lg`, an icon rail below it, a brand bar and a tab bar on a
+// on the right. A 240 px sidebar where the page is `wide` (`styles.css`), an icon rail below it, a brand bar and a tab bar on a
 // phone — the console's three widths (`web/src/components/app-shell.tsx`), and its motion: the
 // sidebar's entries rise in turn on load, the phone's bar slides up with its tabs following, a
 // press answers at once, and the pill behind the tab you are on slides across rather than
@@ -14,9 +14,9 @@ import { m } from "../paraglide/messages.js";
 import { BrandMark, Wordmark } from "./brand.tsx";
 import type { Actions, Tab } from "./types.ts";
 
-// Centred in the collapsed rail, where the label is hidden; left-aligned beside it from lg.
+// Centred in the collapsed rail, where the label is hidden; left-aligned beside it where the page is wide.
 const ITEM =
-  "group relative flex w-full items-center justify-center gap-3 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring lg:justify-start";
+  "group relative flex w-full items-center justify-center gap-3 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring wide:justify-start";
 const ACTIVE = "bg-primary/15 font-medium text-foreground";
 const RISE = { from: { opacity: 0, x: -20 }, enter: { opacity: 1, x: 0 } };
 
@@ -58,10 +58,10 @@ export function Frame({
       {/* Pinned at viewport height; the page beside it scrolls. `overflow-y-auto` lets the nav
           itself scroll on a very short viewport rather than push Console mode off the bottom.
           The margin keeps it clear of a phone's notch in landscape. */}
-      <aside className="ml-[env(safe-area-inset-left)] hidden h-dvh w-16 shrink-0 flex-col overflow-y-auto border-r bg-card/40 p-2 sm:flex lg:w-60 lg:p-4">
-        <div className="mb-7 flex items-center justify-center gap-2 px-2 pt-1 lg:justify-start" aria-label="punktfunk" role="img">
+      <aside className="ml-[env(safe-area-inset-left)] hidden h-dvh w-16 shrink-0 flex-col overflow-y-auto border-r bg-card/40 p-2 sm:flex wide:w-60 wide:p-4">
+        <div className="mb-7 flex items-center justify-center gap-2 px-2 pt-1 wide:justify-start" aria-label="punktfunk" role="img">
           <BrandMark className="size-7 shrink-0 drop-shadow-[0_2px_12px_rgba(108,91,243,0.45)]" animate={false} />
-          <Wordmark className="hidden h-4 w-auto lg:block" animate={false} />
+          <Wordmark className="hidden h-4 w-auto wide:block" animate={false} />
         </div>
         <motion.nav aria-label={m.browser_nav_main_a11y()} initial="from" animate="enter" {...staggerProps()} className="flex flex-1 flex-col gap-1">
           {TABS.map(({ tab: t, icon, label }) => (
@@ -162,7 +162,7 @@ function SidebarItem({
     >
       <span aria-hidden className="pointer-events-none absolute inset-0 rounded-md bg-primary/0 transition-colors duration-200 group-hover:bg-primary/15" />
       <Icon className="relative size-4 shrink-0" />
-      <span className="relative hidden min-w-0 flex-1 text-left lg:block">
+      <span className="relative hidden min-w-0 flex-1 text-left wide:block">
         <span className="block">{label}</span>
         {sub && <span className="block truncate text-xs font-normal text-muted-foreground">{sub}</span>}
       </span>
@@ -204,5 +204,5 @@ export function PageHead({ title, sub, children }: { title: ReactNode; sub?: Rea
 
 /** The page body: the console's measure and gutters. */
 export function Body({ children, className }: { children: ReactNode; className?: string }): JSX.Element {
-  return <div className={cn("mx-auto flex w-full max-w-[1700px] flex-col gap-card px-4 py-6 sm:p-10", className)}>{children}</div>;
+  return <div className={cn("mx-auto flex w-full max-w-[106.25rem] flex-col gap-card px-4 py-6 sm:p-10", className)}>{children}</div>;
 }
