@@ -80,7 +80,7 @@
 
   /* `EDGE_INSET` from pf-console-ui's theme.rs: the distance anything keeps from the screen
      edge. The one metric the console shell and this one share. */
-  --pf-inset: 24px;
+  --pf-inset: 1.5rem;
   /* The same inset from a side edge, clear of a phone's notch in landscape: the page is
      `viewport-fit=cover`, so it draws under it. */
   --pf-inset-left: max(var(--pf-inset), env(safe-area-inset-left));
@@ -90,10 +90,10 @@
 /* Map the palette to Tailwind colour/util tokens — both the shadcn vocabulary and @unom/ui's,
    resolved to one set of values. */
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 0.25rem);
+  --radius-md: calc(var(--radius) - 0.125rem);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 0.25rem);
   --radius-button: 9999px;
   --radius-card: calc(var(--radius) * 2);
   --radius-main: calc(var(--radius) * 2);
@@ -101,7 +101,7 @@
   --spacing-input-height: 3rem;
   --spacing-padding-card: 1.25rem;
   --spacing-card: 1.5rem;
-  --spacing-main: 15px;
+  --spacing-main: 0.9375rem;
   --spacing-inset: var(--pf-inset);
 
   --font-sans: var(--font-sans);

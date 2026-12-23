@@ -102,10 +102,10 @@ function AddHostForm({ screen, actions }: { screen: HomeScreen; actions: Actions
   );
 }
 
-/** The tile's corners, and the card's: the tile's plus the card's 16 px padding (`p-4`), so the
- *  two curves run parallel. */
-const TILE_RADIUS = 10;
-const CARD_RADIUS = TILE_RADIUS + 16;
+/** The tile's corners, and the card's: the tile's plus the card's padding (`p-4`), so the two
+ *  curves run parallel. */
+const TILE_RADIUS = "0.625rem";
+const CARD_RADIUS = "1.625rem";
 
 /** The tile's fill and ink for what `tileOf` says. */
 const TILE = {

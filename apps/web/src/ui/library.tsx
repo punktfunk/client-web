@@ -217,7 +217,7 @@ function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: L
       role="list"
       aria-label={m.lib_title()}
       {...staggerProps(TILE_GAP)}
-      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(100px,1fr))] gap-3 p-0 sm:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] sm:gap-x-5 sm:gap-y-6"
+      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(6.25rem,1fr))] gap-3 p-0 sm:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] sm:gap-x-5 sm:gap-y-6"
       onKeyDown={onKey}
     >
       {entries.map((entry) => (
@@ -281,9 +281,9 @@ function Tile({
         data-tile
         aria-label={entry.title}
         onClick={onPlay}
-        className="group flex w-full flex-col gap-2 rounded-[10px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="group flex w-full flex-col gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className="relative block aspect-2/3 w-full overflow-hidden rounded-[10px] bg-muted ring-1 ring-border transition-shadow group-hover:ring-accent group-hover:shadow-[0_8px_28px_var(--pf-glow)]">
+        <span className="relative block aspect-2/3 w-full overflow-hidden rounded-lg bg-muted ring-1 ring-border transition-shadow group-hover:ring-accent group-hover:shadow-[0_8px_28px_var(--pf-glow)]">
           <span className="absolute inset-0 grid place-items-center p-3 text-center text-sm font-medium text-muted-foreground" aria-hidden="true">
             {entry.title}
           </span>
