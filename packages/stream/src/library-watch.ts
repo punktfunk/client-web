@@ -22,7 +22,7 @@ export interface WatchIo {
 /**
  * Watches from `since` until `signal` aborts or the host refuses the route (401, 403, 404: an
  * older host, or a device it no longer serves). Any other end reconnects from the last `id`
- * seen, after 1 s doubling to 30 s; an answered stream starts the waits over.
+ * seen, after 1 s doubling to 30 s; only a 200 is read, and starts the waits over.
  */
 export async function watchLibrary(io: WatchIo, since: number, signal: AbortSignal): Promise<void> {
   let cursor = since;
@@ -31,7 +31,7 @@ export async function watchLibrary(io: WatchIo, since: number, signal: AbortSign
     try {
       const res = await io.open(cursor, signal);
       if ([401, 403, 404].includes(res.status)) return void res.body?.cancel().catch(() => {});
-      if (res.ok && res.body) {
+      if (res.status === 200 && res.body) {
         retry = FIRST_RETRY_MS;
         await readFrames(res.body, signal, (frame) => {
           const seq = Number(frame.id);
