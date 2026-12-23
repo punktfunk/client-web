@@ -1,6 +1,7 @@
 // The Library tab: one host's titles at a time — a shelf — as the macOS client lays them out.
 // The title this device left running leads, then a row of every paired host's desktop, then the
-// shelf's posters with a search that filters as it is typed. The arrow keys walk between tiles: a
+// shelf's posters with a search that filters as it is typed. On a couch the running title is a card
+// in the desktops' row, so the posters start higher. The arrow keys walk between tiles: a
 // grid someone can only tab through one tile at a time is not really a grid. The shelf's titles
 // as last read stay up while its host reconnects.
 
@@ -8,7 +9,19 @@ import { type LibraryEntry, tileMeta } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { CircleX, EyeOff, Monitor, Search, Server } from "lucide-react";
 import { motion } from "motion/react";
-import { type JSX, type KeyboardEvent, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type JSX,
+  type KeyboardEvent,
+  memo,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
 import { ROW, ROW_GAP, Stagger, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,7 +30,9 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { m } from "../paraglide/messages.js";
+import { useForm } from "./form.ts";
 import { Body, PageHead } from "./frame.tsx";
+import { keepRows, type Rows, rowsInView, rowsToMount, tileFor } from "./grid-window.ts";
 import { Empty, ErrorLine, labelOf, Loading, status } from "./pieces.tsx";
 import type { Actions, HostCard, Screen } from "./types.ts";
 
@@ -26,11 +41,18 @@ type LibraryScreen = Extract<Screen, { kind: "library" }>;
 /** The stagger between posters, as the console's library has it: a shelf enters in under a
  *  second, not one tile a beat. */
 const TILE_GAP = 0.012;
+/** The tiles a grid mounts to be measured by. In full paint they are also the ones that enter one
+ *  after another, so they fill a tall window. Light paint has no entrance, and one tile will do. */
+const FIRST_TILES = { full: 72, light: 1 };
 const TILE = { from: { opacity: 0, y: 12 }, enter: { opacity: 1, y: 0 } };
+/** Drawn as an entrance leaves it, with everything inside. The grid's own entrance is over by the
+ *  time a tile scrolls in, and nothing would move the tile's button off its first frame. */
+const SETTLED = { initial: false, animate: "enter" } as const;
 const TAP = { scale: 0.97 };
 
 export function Library({ screen, actions }: { screen: LibraryScreen; actions: Actions }): JSX.Element {
   const [query, setQuery] = useState("");
+  const couch = useForm().scale === "couch";
   if (screen.origin === null) {
     return (
       <Body>
@@ -82,27 +104,37 @@ export function Library({ screen, actions }: { screen: LibraryScreen; actions: A
 
       {screen.shelves.length > 1 && <ShelfSwitcher shelves={screen.shelves} current={origin} actions={actions} />}
 
-      {resume.length > 0 && (
-        <section aria-label={m.lib_badge_running()} className="flex flex-col gap-3">
-          <h2 className="text-xs font-medium text-muted-foreground">{m.lib_badge_running()}</h2>
-          <Grid entries={resume} screen={screen} actions={actions} />
-        </section>
-      )}
+      {/* On a couch the running title and the desktops share one row, so the first screen shows a
+          whole row of games under them. */}
+      <div className={couch ? "flex gap-card" : "contents"}>
+        {resume.length > 0 && (
+          <section aria-label={m.lib_badge_running()} data-autofocus className="flex flex-col gap-3">
+            <h2 className="text-xs font-medium text-muted-foreground">{m.lib_badge_running()}</h2>
+            {couch ? (
+              resume.map((e) => <RunningCard key={e.id} entry={e} art={screen.art.get(e.id)} actions={actions} />)
+            ) : (
+              <Grid entries={resume} screen={screen} actions={actions} />
+            )}
+          </section>
+        )}
 
-      <section aria-label={m.lib_section_desktops()} className="flex flex-col gap-3">
-        <h2 className="text-xs font-medium text-muted-foreground">{m.lib_section_desktops()}</h2>
-        {/* A scroller clips everything past its box, rings and shadows included, so the row is
-            padded out to the page's gutters and back in again: it bleeds to the page's edge, as
-            the macOS shelf does, and nothing a card draws outside itself is cut off. */}
-        <Stagger
-          gap={ROW_GAP}
-          className="-mx-4 -my-6 flex snap-x gap-3 overflow-x-auto px-4 py-6 sm:-mx-10 sm:px-10"
-        >
-          {screen.shelves.map((h) => (
-            <DesktopTile key={h.origin} host={h} onPlay={() => actions.streamDesktop(h.origin)} />
-          ))}
-        </Stagger>
-      </section>
+        <section aria-label={m.lib_section_desktops()} className={cn("flex flex-col gap-3", couch && "min-w-0 flex-1")}>
+          <h2 className="text-xs font-medium text-muted-foreground">{m.lib_section_desktops()}</h2>
+          {/* A scroller clips everything past its box, rings and shadows included, so the row is
+              padded out to the page's gutters and back in again: it bleeds to the page's edge, as
+              the macOS shelf does, and nothing a card draws outside itself is cut off. On a couch
+              the running title stands beside it, so it bleeds as far as a focus ring needs. */}
+          <Stagger
+            gap={ROW_GAP}
+            data-autofocus
+            className={cn("-my-6 flex snap-x gap-3 overflow-x-auto py-6", couch ? "-mx-3 px-3" : "-mx-4 px-4 sm:-mx-10 sm:px-10")}
+          >
+            {screen.shelves.map((h) => (
+              <DesktopTile key={h.origin} host={h} onPlay={() => actions.streamDesktop(h.origin)} />
+            ))}
+          </Stagger>
+        </section>
+      </div>
 
       <section aria-label={m.lib_section_games()} className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -190,47 +222,171 @@ function DesktopTile({ host, onPlay }: { host: HostCard; onPlay: () => void }): 
   );
 }
 
+/** The running title on a couch: a card as low as the desktops beside it, its cover at one end.
+ *  Hiding the title stays with its tile among the games. */
+function RunningCard({ entry, art, actions }: { entry: LibraryEntry; art: string | undefined; actions: Actions }): JSX.Element {
+  useCover(entry, art, actions);
+  return (
+    <Card asChild interactive className="w-80! grow flex-row items-center gap-4 overflow-hidden pr-4 text-left">
+      <button type="button" onClick={() => actions.play(entry)} aria-label={entry.title}>
+        <span className="relative w-17 shrink-0 self-stretch bg-muted">
+          {art && <img src={art} alt="" decoding="async" className="absolute inset-0 size-full object-cover" />}
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold">{entry.title}</span>
+          <span className="block truncate text-xs text-muted-foreground">{tileMeta(entry)}</span>
+        </span>
+      </button>
+    </Card>
+  );
+}
+
+/** Wait for `entry`'s cover while it is not there and something on the page shows the title. */
+function useCover(entry: LibraryEntry, art: string | undefined, actions: Actions): void {
+  useEffect(() => (art ? undefined : actions.wantCover(entry)), [entry, art, actions]);
+}
+
+/** What a mounted grid measures: the columns CSS gave it, the height of a row with its gap, that
+ *  gap, and the rows on screen. */
+interface View extends Rows {
+  cols: number;
+  pitch: number;
+  gap: number;
+}
+
+/** `grid`'s view of `count` tiles, kept as the page scrolls and resizes. `null` until the first
+ *  tiles are laid out, which is before anything is painted. */
+function useView(grid: RefObject<HTMLUListElement | null>, count: number): View | null {
+  const [view, setView] = useState<View | null>(null);
+  const measure = useEffectEvent(() => {
+    const el = grid.current!;
+    // The frame's page is what scrolls.
+    const page = el.closest("main")!;
+    // To 1/64 px, the browser's own unit: a tile on its way in measures with noise below that. An
+    // item is as tall as its row, and the empty ones are not measured.
+    const rowHeight = Math.round(el.querySelector("li[aria-posinset]")!.getBoundingClientRect().height * 64) / 64;
+    if (rowHeight === 0) return;
+    const { gridTemplateColumns, rowGap } = getComputedStyle(el);
+    const cols = gridTemplateColumns.split(" ").length;
+    const gap = parseFloat(rowGap);
+    const pitch = rowHeight + gap;
+    const top = page.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    const rows = rowsInView(top, page.clientHeight, pitch, Math.ceil(count / cols));
+    setView((was) => {
+      const kept = was?.cols === cols && was.pitch === pitch ? keepRows(was, rows) : rows;
+      return kept === was ? was : { cols, pitch, gap, ...kept };
+    });
+  });
+  // After a render: what the page draws above the grid moves it without a scroll or a resize. Not
+  // after this hook's own, or two views that each lead to the other would render without end.
+  const drawn = useRef(view);
+  useLayoutEffect(() => {
+    if (view === drawn.current) measure();
+    drawn.current = view;
+  });
+  useLayoutEffect(() => {
+    const page = grid.current!.closest("main")!;
+    // At once: the rows that scrolled in are in the frame that shows them.
+    const onScroll = () => flushSync(measure);
+    page.addEventListener("scroll", onScroll, { passive: true });
+    const sizes = new ResizeObserver(() => measure());
+    sizes.observe(page);
+    sizes.observe(grid.current!);
+    return () => {
+      page.removeEventListener("scroll", onScroll);
+      sizes.disconnect();
+    };
+  }, [grid]);
+  return view;
+}
+
+/** The place on the shelf of the tile that holds `el`. */
+const placeOf = (el: Element): number => Number(el.closest("li")?.getAttribute("aria-posinset")) - 1;
+
 /**
  * The posters. A phone takes three across, 100 px columns with a 12 px gap; a wider page keeps
- * its 8.5 rem columns. A list rather than an ARIA grid: a grid owes its cells rows, and a
- * wrapping CSS grid has no row to name. The arrow keys still walk it — across, and up and down
- * by however many columns the layout resolved to, read back from the grid itself so a gap or a
- * stray pixel cannot put Down on the wrong tile.
+ * its 8.5 rem columns. Only the rows near the screen are mounted (`grid-window.ts`). An empty item
+ * as tall as the rows it stands for fills each gap between them, so the page scrolls as if every
+ * row were there.
+ *
+ * A list rather than an ARIA grid: a grid owes its cells rows, and a wrapping CSS grid has no row
+ * to name. Each item says its place and the shelf's size, since the items around it may not be
+ * mounted. The arrow keys walk the tiles by the columns the layout resolved to.
  */
 function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: LibraryScreen; actions: Actions }): JSX.Element {
   const grid = useRef<HTMLUListElement>(null);
-  const onKey = (e: KeyboardEvent<HTMLUListElement>) => {
-    const el = grid.current;
-    if (!el) return;
-    const tiles = [...el.querySelectorAll<HTMLButtonElement>("button[data-tile]")];
-    const i = tiles.indexOf(document.activeElement as HTMLButtonElement);
-    if (i < 0) return;
-    const cols = Math.max(1, getComputedStyle(el).gridTemplateColumns.split(" ").length);
-    const next = { ArrowRight: i + 1, ArrowLeft: i - 1, ArrowDown: i + cols, ArrowUp: i - cols, Home: 0, End: tiles.length - 1 }[e.key];
-    if (next === undefined || !tiles[next]) return;
-    e.preventDefault();
-    tiles[next].focus();
+  const light = useForm().paint === "light";
+  const view = useView(grid, entries.length);
+  /** The title whose tile last had the focus. It stays mounted after the focus leaves the grid, so
+   *  the focus can come back to it. */
+  const [held, setHeld] = useState<string>();
+  /** The first tiles enter one after another. One that scrolls in later is just there. */
+  const entering = useRef(true);
+  useEffect(() => void (entering.current = false), []);
+
+  const onFocus = (e: FocusEvent<HTMLUListElement>) => {
+    setHeld(entries[placeOf(e.target)]?.id);
+    // Not for a press: the page must not move between a pointer's down and its up.
+    if (light && e.target.matches(":focus-visible")) e.target.closest("li")?.scrollIntoView({ block: "nearest" });
   };
+  const onKey = (e: KeyboardEvent<HTMLUListElement>) => {
+    const tile = e.target as HTMLElement;
+    // Up and Down go from cover to cover, one press a row. Left, Right and what leaves the grid
+    // are the focus engine's (`focus/engine.ts`), which reaches a Hide button from the top row.
+    if (!view || !tile.matches("[data-tile]") || e.key === "ArrowLeft" || e.key === "ArrowRight") return;
+    const next = tileFor(e.key, placeOf(tile), view.cols, entries.length);
+    if (next === undefined) return;
+    e.preventDefault();
+    // Home and End reach a row that is not mounted: holding the tile mounts it.
+    flushSync(() => setHeld(entries[next]!.id));
+    grid.current?.querySelector<HTMLElement>(`li[aria-posinset="${next + 1}"] > [data-tile]`)?.focus();
+  };
+
+  const cols = view?.cols ?? 1;
+  const rows = Math.ceil(entries.length / cols);
+  const heldAt = held === undefined ? -1 : entries.findIndex((e) => e.id === held);
+  const tile = (at: number) => {
+    const entry = entries[at]!;
+    return (
+      <Tile
+        key={entry.id}
+        entry={entry}
+        art={screen.art.get(entry.id)}
+        running={screen.running === entry.title}
+        hide={screen.hide?.name}
+        actions={actions}
+        place={at + 1}
+        count={entries.length}
+        entering={entering}
+      />
+    );
+  };
+  const items: JSX.Element[] = [];
+  if (view) {
+    let drawn = 0;
+    const skipTo = (row: number) => {
+      if (row > drawn) items.push(<li key={`rows from ${drawn}`} aria-hidden="true" className="col-span-full" style={{ height: (row - drawn) * view.pitch - view.gap }} />);
+    };
+    for (const row of rowsToMount(view, Math.floor(heldAt / cols), rows)) {
+      skipTo(row);
+      for (let at = row * cols; at < Math.min((row + 1) * cols, entries.length); at++) items.push(tile(at));
+      drawn = row + 1;
+    }
+    skipTo(rows);
+  } else {
+    for (let at = 0; at < Math.min(FIRST_TILES[light ? "light" : "full"], entries.length); at++) items.push(tile(at));
+  }
   return (
     <motion.ul
       ref={grid}
       role="list"
       aria-label={m.lib_title()}
       {...staggerProps(TILE_GAP)}
-      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(100px,1fr))] gap-3 p-0 sm:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] sm:gap-x-5 sm:gap-y-6"
+      className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(6.25rem,1fr))] gap-3 p-0 sm:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] sm:gap-x-5 sm:gap-y-6"
+      onFocus={onFocus}
       onKeyDown={onKey}
     >
-      {entries.map((entry) => (
-        <Tile
-          key={entry.id}
-          entry={entry}
-          art={screen.art.get(entry.id)}
-          running={screen.running === entry.title}
-          onPlay={() => actions.play(entry)}
-          hide={screen.hide?.name}
-          onHide={() => actions.setHidden(entry, true)}
-        />
-      ))}
+      {items}
     </motion.ul>
   );
 }
@@ -239,25 +395,43 @@ function Grid({ entries, screen, actions }: { entries: LibraryEntry[]; screen: L
  *  title, cut to one line and whole in its tooltip, and where it is from (`tileMeta`). Until its
  *  cover arrives the title stands in the frame; the cover then fades in over it rather than
  *  popping. `hide` names the profile the shelf plays as when this device may hide titles for it:
- *  the tile then offers that, in its corner. */
-function Tile({
+ *  the tile then offers that, in its corner.
+ *
+ *  Memoised: a shelf draws again for every cover that arrives, and a tile only for its own. So no
+ *  prop here may be made anew on each draw. */
+const Tile = memo(function Tile({
   entry,
   art,
   running,
-  onPlay,
   hide,
-  onHide,
+  actions,
+  place,
+  count,
+  entering,
 }: {
   entry: LibraryEntry;
   art: string | undefined;
   running: boolean;
-  onPlay: () => void;
   hide: string | undefined;
-  onHide: () => Promise<{ done: boolean }>;
+  actions: Actions;
+  /** Its place on the shelf, from 1, and how many titles the shelf holds. */
+  place: number;
+  count: number;
+  /** Whether a tile that mounts now takes part in the shelf's entrance. */
+  entering: RefObject<boolean>;
 }): JSX.Element {
   const [loaded, setLoaded] = useState(false);
+  const [enters] = useState(() => entering.current);
+  useCover(entry, art, actions);
   return (
-    <motion.li variants={TILE} className="group/tile relative min-w-0">
+    <motion.li
+      variants={TILE}
+      {...(enters ? {} : SETTLED)}
+      aria-posinset={place}
+      aria-setsize={count}
+      // The margin leaves the row's gap, and with it the focus ring, inside the page's edge.
+      className="group/tile relative min-w-0 scroll-my-6"
+    >
       {hide && (
         <Button
           size="icon"
@@ -267,10 +441,15 @@ function Tile({
           // Shown with the pointer on the tile, with focus, and always where nothing hovers.
           className="absolute top-2 left-2 z-1 size-8 opacity-0 shadow-sm transition-opacity group-hover/tile:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
           onClick={(e) => {
-            // The tile leaves on a yes: its neighbour takes the focus, never the top.
+            // The tile leaves on a yes: its neighbour takes the focus, never the top. A tile that
+            // has already left took the focus with it, to the body.
             const li = e.currentTarget.closest("li");
             const next = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector<HTMLElement>("button[data-tile]");
-            void onHide().then((r) => { if (r.done && li?.contains(document.activeElement)) next?.focus(); });
+            const focused = li?.contains(document.activeElement);
+            void actions.setHidden(entry, true).then((r) => {
+              const now = document.activeElement;
+              if (r.done && focused && (now === document.body || li?.contains(now))) next?.focus();
+            });
           }}
         >
           <EyeOff className="size-4" />
@@ -280,10 +459,10 @@ function Tile({
         type="button"
         data-tile
         aria-label={entry.title}
-        onClick={onPlay}
-        className="group flex w-full flex-col gap-2 rounded-[10px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() => actions.play(entry)}
+        className="group flex w-full flex-col gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className="relative block aspect-2/3 w-full overflow-hidden rounded-[10px] bg-muted ring-1 ring-border transition-shadow group-hover:ring-accent group-hover:shadow-[0_8px_28px_var(--pf-glow)]">
+        <span className="relative block aspect-2/3 w-full overflow-hidden rounded-lg bg-muted ring-1 ring-border transition-shadow group-hover:ring-accent group-hover:shadow-[0_8px_28px_var(--pf-glow)]">
           <span className="absolute inset-0 grid place-items-center p-3 text-center text-sm font-medium text-muted-foreground" aria-hidden="true">
             {entry.title}
           </span>
@@ -291,7 +470,6 @@ function Tile({
             <img
               src={art}
               alt=""
-              loading="lazy"
               decoding="async"
               // A cover already in the cache can finish before React sees `load`.
               ref={(img) => { if (img?.complete) setLoaded(true); }}
@@ -313,7 +491,7 @@ function Tile({
       </button>
     </motion.li>
   );
-}
+});
 
 /** What the shelf's profile hides, read when opened: each title dimmed, with the way back. */
 function HiddenSheet({ hidden, actions }: { hidden: NonNullable<LibraryScreen["hidden"]>; actions: Actions }): JSX.Element {

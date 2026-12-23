@@ -68,7 +68,8 @@ export interface PunktfunkModule {
   _pf_uni_recv(ptr: number, len: number): void;
 
   // --- the session -----------------------------------------------------------------------
-  _pf_session_codecs?(mask: number, hdr: number, preferred: number): void;
+  /** `depth`: `0` 8 bits, `1` 10 bits with HDR, `2` 10 bits in SDR alone. */
+  _pf_session_codecs?(mask: number, depth: number, preferred: number): void;
   _pf_session_audio?(channels: number): void;
   _pf_session_audio_layout?(out: number): number;
   _pf_mic_send?(ptr: number, len: number, seq: number, ptsNs: number): void;
@@ -129,6 +130,17 @@ export interface PunktfunkModule {
   _pf_hud_quality(): number;
   /** How the decoder that works runs, for the overlay: `0` unknown, `1` hardware, `2` software. */
   _pf_video_decoder?(accel: number): void;
+  /** Samsung's player takes the video of the sessions that follow (`1`), or is destroyed and
+   *  leaves it to the page (`0`). */
+  _pf_player_on?(on: number): void;
+  /** Ask Samsung's player what it takes, for a page of this many device pixels, `uhd` on a panel
+   *  with more. `0` when the set can't say without playing. */
+  _pf_player_ask?(width: number, height: number, uhd: number): number;
+  /** The page's own size, for a session whose size `Engine.automaticSize` picked; zeros for one
+   *  the person picked. Called before its `Hello`. */
+  _pf_player_page?(width: number, height: number): void;
+  /** Samsung's player showed the picture whose packet was stamped `pts` seconds, in Unix ms. */
+  _pf_player_shown?(pts: number, shownMs: number): void;
   /** Format the last window at `tier` (0–3) in the Advanced vocabulary or not; byte length. */
   _pf_hud_text(tier: number, advanced: number): number;
   /** Where `_pf_hud_text` left its bytes: `<role>\t<text>\n` per line. */
@@ -233,6 +245,21 @@ export interface PunktfunkModule {
   ) => void;
   /** One access unit. The bytes are copied out of wasm memory before this is called. */
   __pfOnAccessUnit?: (data: Uint8Array, ptsUs: number, key: boolean, flags: number) => void;
+  /** The page's half of Samsung's player, while it is asked or `_pf_player_on(1)` holds. */
+  __pfPlayer?: {
+    /** Put a fresh `<video id="pf-player">` in the page. */
+    element(): void;
+    /** Take it off its source and out of the page. */
+    detach(): void;
+    /** The TV cannot show this `CODEC_*` bit. */
+    failed(codec: number): void;
+    /** The TV decodes the stream's codec at the page's size only, and the host kept a larger one:
+     *  dial again at the page's. */
+    redial(): void;
+    /** What `_pf_player_ask` found: the `CODEC_*` bits, 10 bits in each that has them, and the
+     *  page's largest accepted scale as a fraction. */
+    answered(codecs: number, tenBit: boolean, num: number, den: number): void;
+  };
   /** One thing the console raised, as JSON: a bridge event or `{"cmd": ConsoleCmd}`. */
   __pfOnConsole?: (json: string) => void;
   /** One Opus frame, in order, for the page's decoder. */

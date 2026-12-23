@@ -96,8 +96,9 @@ type ScreenBody =
   /** One spinner screen for the waits, told apart by `phase` so the wording can differ without
    *  the renderer owning near-identical screens. `opening`: the host took a profile's unlock
    *  and starts its desktop, on the host called `host`. `reconnecting`: the stream's link was
-   *  lost and the engine dials it again. */
-  | { kind: "connecting"; origin: string; phase: "reaching" | "connecting" | "starting" | "opening" | "reconnecting"; host?: string }
+   *  lost and the engine dials it again. `waking`: the host called `host` was asleep, and the stream
+   *  waits for it. */
+  | { kind: "connecting"; origin: string; phase: "waking" | "reaching" | "connecting" | "starting" | "opening" | "reconnecting"; host?: string }
   /**
    * The PIN ceremony. `mode` is why we are here, and it changes the wording rather than the
    * screen: `first` is a browser that has never paired, `again` is a host that has forgotten
@@ -134,7 +135,7 @@ type ScreenBody =
        *  sheet and the running title wait for a connection. */
       offline?: boolean;
       entries: LibraryEntry[];
-      /** Object URLs by entry id, filled in as art arrives. */
+      /** Object URLs by entry id, filled in as the covers a tile asked for arrive (`wantCover`). */
       art: Map<string, string>;
       /** What the host is running right now, when something is. */
       running?: string;
@@ -233,6 +234,9 @@ export interface Actions {
    *  caller names it. The shelf follows a yes at once. Resolves to whether the host took it
    *  and the line to say. */
   setHidden(entry: LibraryEntry, hidden: boolean, as?: { id: string; name: string }): Promise<{ done: boolean; notice: string }>;
+  /** A tile that shows `entry` waits for its cover, which arrives in the screen's `art`. The tile
+   *  calls the function this returns once it has the cover or leaves the page. */
+  wantCover(entry: LibraryEntry): () => void;
   /** Open what the shelf's profile hides, read afresh, or close it. */
   openHidden(on: boolean): void;
   /** Ask again who plays on a host: its card's Switch profile. */

@@ -144,6 +144,21 @@ export function padButtons(g: Gamepad): number {
   return buttons;
 }
 
+/** What the page marks as its own over a stream: the open menu and its toolbar, a dialog. */
+const PAGE_KEYS = '[data-pf-keys="local"]';
+
+/** Whether the controllers steer the page rather than the game: something of the page's is open
+ *  over the stream. The host and the page's own steering both ask here, so no press reaches
+ *  both. A layer on its way out is `inert`, and has already given them back. */
+export function pageHasPads(): boolean {
+  return document.querySelector(`${PAGE_KEYS}:not([inert])`) !== null;
+}
+
+/** The triggers in a pad's `kept`, beside core's `gamepad::BTN_*` bits, which end below them. */
+const LEFT_TRIGGER = 1 << 28;
+const RIGHT_TRIGGER = 1 << 29;
+const EVERYTHING = -1;
+
 /** One wheel notch on the wire. */
 const WHEEL_NOTCH = 120;
 
@@ -207,8 +222,10 @@ export class InputPipe {
   private readonly kb: Engine;
   /** The side of a folded modifier the host holds, by the engine's id. */
   private sides = new Map<number, number>();
-  /** Per pad: its shortcuts, the buttons physically down, and the buttons the host holds. */
-  private padState = new Map<number, { engine: Engine; physical: number; host: number }>();
+  /** Per pad: its shortcuts, the buttons physically down, the buttons the host holds, and those
+   *  kept from the host: `EVERYTHING` while the page has the pads, then what was still down when
+   *  it gave them back, each until it is let go of. */
+  private padState = new Map<number, { engine: Engine; physical: number; host: number; kept: number }>();
 
   constructor(
     private readonly mod: PunktfunkModule,
@@ -326,13 +343,24 @@ export class InputPipe {
    * Once per frame: the pads. Buttons go through the pad's shortcuts, which decide what the host
    * holds; that and the sticks are sent whole, and Rust sends what changed. A bit that flips back
    * within one frame is sent between, so a tap's release is never folded away.
+   *
+   * `page` is `pageHasPads()`: the host then sees every pad at rest, and the shortcuts still run,
+   * so the one that opened the menu closes it.
    */
-  poll(): void {
+  poll(page: boolean): void {
     const now = performance.now();
     for (const g of navigator.getGamepads()) {
       const p = g && this.padState.get(g.index);
       if (!g || !p) continue;
       const buttons = padButtons(g);
+      const held = buttons | (g.buttons[6]?.pressed ? LEFT_TRIGGER : 0) | (g.buttons[7]?.pressed ? RIGHT_TRIGGER : 0);
+      if (page) {
+        p.kept = EVERYTHING;
+        p.host = 0;
+      } else if (p.kept === EVERYTHING) {
+        // `physical` too: a shortcut may send a button's press only once that button is up.
+        p.kept = held | p.physical;
+      }
       const outs: Out[] = [];
       for (let bit = 1, changed = buttons ^ p.physical; changed; bit <<= 1) {
         if (!(changed & bit)) continue;
@@ -342,17 +370,18 @@ export class InputPipe {
       p.physical = buttons;
       outs.push(...p.engine.tick(now));
       const stick = (v: number | undefined) => {
-        const x = v ?? 0;
+        // A stick is the game's again at once: a worn one never rests, and would wait forever.
+        const x = page ? 0 : (v ?? 0);
         return Math.abs(x) < this.opts.deadzone ? 0 : Math.round(x * STICK);
       };
-      const trigger = (i: number) => Math.round((g.buttons[i]?.value ?? 0) * 255);
+      const trigger = (i: number, bit: number) => (p.kept & bit ? 0 : Math.round((g.buttons[i]?.value ?? 0) * 255));
       // Browser sticks are +y down; the wire is +y up.
       const send = () =>
         this.mod._pf_gamepad(
           g.index, p.host,
           stick(g.axes[0]), -stick(g.axes[1]),
           stick(g.axes[2]), -stick(g.axes[3]),
-          trigger(6), trigger(7),
+          trigger(6, LEFT_TRIGGER), trigger(7, RIGHT_TRIGGER),
         );
       let touched = 0;
       for (const o of outs) {
@@ -364,7 +393,7 @@ export class InputPipe {
           continue;
         }
         const [mask, down] = "forward" in o ? o.forward : [o.lift.reduce((a, b) => a | b, 0), false];
-        const next = down ? p.host | mask : p.host & ~mask;
+        const next = down ? p.host | (mask & ~p.kept) : p.host & ~mask;
         const flip = next ^ p.host;
         if (touched & flip) {
           send();
@@ -374,6 +403,7 @@ export class InputPipe {
         p.host = next;
       }
       send();
+      if (!page) p.kept &= held;
     }
   }
 
@@ -383,7 +413,7 @@ export class InputPipe {
     // so does the page's own menu while it has focus.
     const t = e.target as HTMLElement | null;
     const local =
-      !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || !!t.closest?.("[data-pf-keys=local]"));
+      !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || !!t.closest?.(PAGE_KEYS));
     // The release goes where its press went: `place` can learn better in between.
     const at = down && !e.repeat ? place(e) : (this.downAt.get(e.code) ?? e.code);
     if (down) this.downAt.set(e.code, at);
@@ -599,7 +629,7 @@ export class InputPipe {
    *  and any other layout would press the wrong buttons on the host. */
   private arrive(g: Gamepad): void {
     if (this.padState.has(g.index) || g.mapping !== "standard") return;
-    this.padState.set(g.index, { engine: new Engine(this.opts.shortcuts?.bindings ?? [], "pad"), physical: 0, host: 0 });
+    this.padState.set(g.index, { engine: new Engine(this.opts.shortcuts?.bindings ?? [], "pad"), physical: 0, host: 0, kept: 0 });
     this.mod._pf_gamepad_arrival(g.index, padByte(this.mod, padKind(g.id)));
   }
 

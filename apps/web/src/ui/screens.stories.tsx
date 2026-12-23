@@ -1,9 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { toast, Toaster } from "@unom/ui/toast";
+import { toast } from "@unom/ui/toast";
 import { type JSX, useEffect, useState } from "react";
 import { fn } from "storybook/test";
-import { noop, SCREENS } from "./fixtures.ts";
-import { ShellFrame } from "./shell.tsx";
+import { CoverReads } from "./cover-reads.ts";
+import { cover, noop, SCREENS } from "./fixtures.ts";
+import { ShellFrame, Toasts } from "./shell.tsx";
 import type { Actions, Screen } from "./types.ts";
 
 /** Every action as a spy, so a click shows up in the Actions panel instead of vanishing. */
@@ -27,6 +28,7 @@ export const HomeAdd = of(SCREENS["home-add"]);
 export const HomeFirstRun = of(SCREENS["home-first-run"]);
 export const HomeError = of(SCREENS["home-error"]);
 export const Connecting = of(SCREENS["connecting"]);
+export const Waking = of(SCREENS["waking"]);
 export const Starting = of(SCREENS["starting"]);
 export const Accept = of(SCREENS["accept"]);
 export const Pair = of(SCREENS["pair"]);
@@ -71,6 +73,12 @@ export const LibraryHideRefused: Story = {
 export const LibraryHidden = of(SCREENS["library-hidden"]);
 export const LibraryHiddenNone = of(SCREENS["library-hidden-none"]);
 export const LibraryHiddenFailed = of(SCREENS["library-hidden-failed"]);
+/** 362 games on a host that takes a moment for each cover, and that hides a game when asked. Each
+ *  cover read leaves a `cover-read` mark in the page's performance timeline. */
+export const LibraryLarge: Story = {
+  args: { screen: SCREENS["library-large"] },
+  render: ({ actions }) => <LargeLibrary actions={actions} />,
+};
 export const LibraryEmpty = of(SCREENS["library-empty"]);
 export const LibraryLoading = of(SCREENS["library-loading"]);
 export const LibraryOffline = of(SCREENS["library-offline"]);
@@ -80,6 +88,7 @@ export const StreamingHint = of(SCREENS["streaming-hint"]);
 export const StreamingDiagnostics = of(SCREENS["streaming-diagnostics"]);
 export const StreamingCaptured = of(SCREENS["streaming-captured"]);
 export const StreamingMenu = of(SCREENS["streaming-menu"]);
+export const SettingsStreaming = of(SCREENS["settings-streaming"]);
 export const ErrorCard = of(SCREENS["error"]);
 
 /** The one screen with controls that must visibly respond, so it keeps a copy of its values. */
@@ -98,9 +107,36 @@ function Said({ screen, actions, say }: { screen: Screen; actions: Actions; say:
   return (
     <>
       <ShellFrame screen={screen} actions={actions} />
-      <Toaster offset={{ right: "max(24px, env(safe-area-inset-right))" }} />
+      <Toasts />
     </>
   );
+}
+
+function LargeLibrary({ actions }: { actions: Actions }): JSX.Element {
+  const [screen, setScreen] = useState(SCREENS["library-large"]);
+  const [own] = useState((): Actions => {
+    const { art } = SCREENS["library-large"];
+    const asked = new Set<string>();
+    const covers = new CoverReads(({ id }) => {
+      if (asked.has(id)) return null;
+      asked.add(id);
+      performance.mark("cover-read", { detail: id });
+      return new Promise((r) => setTimeout(r, 120)).then(() => {
+        art.set(id, cover(asked.size * 31));
+        setScreen((s) => ({ ...s }));
+      });
+    });
+    return {
+      ...actions,
+      wantCover: (entry) => covers.want(entry),
+      setHidden: async (entry) => {
+        await new Promise((r) => setTimeout(r, 50));
+        setScreen((s) => ({ ...s, entries: s.entries.filter((e) => e !== entry) }));
+        return { done: true, notice: "" };
+      },
+    };
+  });
+  return <ShellFrame screen={screen} actions={own} />;
 }
 
 function LiveSettings({ actions }: { actions: Actions }): JSX.Element {

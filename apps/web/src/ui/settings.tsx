@@ -14,6 +14,7 @@ import {
   DEFAULTS,
   MODIFIERS,
   nearest,
+  packaged,
   padButtons,
   pageShortcuts,
   type Press,
@@ -143,14 +144,17 @@ function SettingsTabs({ screen, actions }: { screen: SettingsScreen; actions: Ac
       </TabsList>
 
       <Panel value="general">
-        <Group title={m.prefs_group_session()}>
-          <Toggle
-            label={m.player_fullscreen_on_stream()}
-            hint={m.player_fullscreen_on_stream_hint()}
-            on={v.fullscreen}
-            onChange={(on) => set({ fullscreen: on })}
-          />
-        </Group>
+        {/* A packaged app fills its screen, and has this interface alone. */}
+        {!packaged() && (
+          <Group title={m.prefs_group_session()}>
+            <Toggle
+              label={m.player_fullscreen_on_stream()}
+              hint={m.player_fullscreen_on_stream_hint()}
+              on={v.fullscreen}
+              onChange={(on) => set({ fullscreen: on })}
+            />
+          </Group>
+        )}
         <Group title={m.prefs_group_statistics()}>
           <Row label={m.player_stats_verbosity()} hint={statsKeys && m.player_stats_verbosity_cycle_hint({ keys: statsKeys })}>
             <Segmented
@@ -166,7 +170,7 @@ function SettingsTabs({ screen, actions }: { screen: SettingsScreen; actions: Ac
             />
           </Row>
         </Group>
-        {!screen.streaming && (
+        {!screen.streaming && !packaged() && (
           <Group title={m.prefs_group_interface()}>
             <Row label={m.browser_console_mode()} hint={m.browser_console_mode_hint()}>
               <Button size="sm" variant="secondary" onClick={() => actions.consoleMode(true)}>{m.browser_console_mode_switch()}</Button>
@@ -574,7 +578,17 @@ function ShortcutEditor({
     ...(pad ? [["hold", m.shortcuts_fires_hold()] as const] : []),
   ];
   return (
-    <div className="flex flex-col gap-4 rounded-md bg-muted/40 p-3">
+    <div
+      className="flex flex-col gap-4 rounded-md bg-muted/40 p-3"
+      // While a press is recorded the controller is the recorder's.
+      data-focus-hold={mode === "record" ? "" : undefined}
+      // Back closes the editor first, as Cancel does, unless a list open in it took the key.
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || e.defaultPrevented) return;
+        e.preventDefault();
+        onClose();
+      }}
+    >
       <Row label={m.shortcuts_does()} htmlFor="pf-shortcut-does">
         <Select value={action} onValueChange={(a) => { setAction(a); setProblem(null); }}>
           <SelectTrigger id="pf-shortcut-does"><SelectValue /></SelectTrigger>

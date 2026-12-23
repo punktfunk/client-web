@@ -18,8 +18,9 @@ import { chipText, updateNotice } from "./access.ts";
 import type { PunktfunkModule } from "./emscripten.ts";
 import { DeviceRefused, fingerprintOf, Host, type LibraryEntry, VersionSkew } from "./host.ts";
 import * as pf from "./pf-connect.ts";
-import { type Decodable, decodableCodecs, decodeSupported, hdrDisplay, planeBackend, VideoPipe, webgpuUsable } from "./video.ts";
-import { InputPipe, padByte, playRumble } from "./input.ts";
+import { type Decodable, decodableCodecs, decodeSupported, hdrDisplay, planeBackend, VideoPipe, type VideoSink, webgpuUsable } from "./video.ts";
+import { askSamsung, samsungPlayer, SamsungVideo } from "./video-samsung.ts";
+import { InputPipe, padByte, pageHasPads, playRumble } from "./input.ts";
 import { type Action, type Device, resolve, Shortcuts } from "./shortcuts.ts";
 import { AudioPipe, type AudioSnapshot, opusHead, playableChannels } from "./audio.ts";
 import { MicPipe, type MicState } from "./mic.ts";
@@ -288,6 +289,9 @@ export interface StreamOptions {
   width: number;
   height: number;
   fps?: number;
+  /** The page's own size, when `width` and `height` are its `automaticSize`: a codec the hardware
+   *  does not decode at that size streams at this one. Unset for a size the person picked. */
+  page?: readonly [width: number, height: number];
   /** `0` or unset is Automatic: the host picks the rate the link carries and follows it. */
   bitrateKbps?: number;
   /** What the host should launch. Its `id` goes on the wire; unset streams the desktop. */
@@ -319,7 +323,7 @@ export class Engine {
   /** The management API over the plane, for a target that `fetch` cannot reach. Opened once the
    *  plane is known and checked; closed with the connection. */
   private tunnel: TunnelFetch | null = null;
-  private video: VideoPipe | null = null;
+  private video: VideoSink | null = null;
   private input: InputPipe | null = null;
   private audio: AudioPipe | null = null;
   private mic: MicPipe | null = null;
@@ -434,14 +438,16 @@ export class Engine {
    * video, so a consumer says so instead of connecting and showing black.
    */
   static async create(opts: EngineOptions): Promise<Engine> {
-    if (!decodeSupported()) {
+    const player = samsungPlayer();
+    if (!player && !decodeSupported()) {
       throw new Error(words.browser_cannot_decode());
     }
     // WebTransport and the device key exist only there; plain http on a LAN address is not one.
     if (!isSecureContext) {
       throw new Error(words.browser_needs_https());
     }
-    const [mod, codecs, channels, gpu] = await Promise.all([loadModule(), decodableCodecs(), playableChannels(), webgpuUsable()]);
+    const loading = loadModule();
+    const [mod, codecs, channels, gpu] = await Promise.all([loading, player ? loading.then(askSamsung) : decodableCodecs(), playableChannels(), webgpuUsable()]);
     return new Engine(mod, opts, codecs, channels, gpu);
   }
 
@@ -731,6 +737,14 @@ export class Engine {
     }
   }
 
+  /** The stream size when the person picked none, for a page this large in device pixels: the
+   *  page's own, or on a TV what its player takes for the panel behind it. Even, as hosts ask. */
+  automaticSize(width: number, height: number): [number, number] {
+    const [num, den] = this.codecs.scale ?? [1, 1];
+    const side = (px: number) => Math.floor((px * num) / den) & ~1;
+    return [side(width), side(height)];
+  }
+
   /**
    * What the next `Hello` offers: this browser's codecs less those it refused, the player's pick
    * first, and HDR unless `sdr`. HDR is asked per stream: the window may have moved to another
@@ -740,7 +754,9 @@ export class Engine {
   private offer(sdr: boolean): void {
     const backend = planeBackend(this.opts.videoCanvas, this.tunable.videoBackend);
     const hdr = !sdr && this.tunable.hdr && this.codecs.tenBit && hdrDisplay(backend, this.gpu);
-    this.mod._pf_session_codecs?.(this.codecs.mask & ~this.refused, hdr ? 1 : 0, CODEC_BIT[this.tunable.codec]);
+    // A browser converts a 10-bit SDR picture to 8 bits on its plane. A TV's player shows it.
+    const depth = hdr ? 1 : this.codecs.tenBit && samsungPlayer() ? 2 : 0;
+    this.mod._pf_session_codecs?.(this.codecs.mask & ~this.refused, depth, CODEC_BIT[this.tunable.codec]);
   }
 
   /** The same stream again on a fresh connection, offering what `offer` allows now. The title
@@ -774,6 +790,18 @@ export class Engine {
    *  SDR. `hdrDisplay` now says no for this browser build, so this happens once. */
   private restartInSdr(): void {
     if (this.restart(true)) this.sdrNotice = true;
+  }
+
+  /** The same stream again at the page's own size: the hardware does not decode its codec at the
+   *  automatic one, and the host did not change size in the session. A host that sends the larger
+   *  size to this one too leaves the codec with none. */
+  private atPageSize(): void {
+    const stream = this.streamed;
+    if (!stream?.page) return;
+    const [width, height] = stream.page;
+    if (stream.width === width && stream.height === height) return this.undecodable(this.video?.snapshot().codec ?? 0);
+    this.streamed = { ...stream, width, height };
+    this.restart(false);
   }
 
   /** The browser cannot show `codec`, one `CODEC_*` bit, or any codec when every bit is set (no
@@ -855,14 +883,17 @@ export class Engine {
   /** Send `Hello`, with the video plane up to take what answers it. */
   private hello(opts: StreamOptions): void {
     // Off the decoder's own callback: the restart closes that decoder.
-    this.video ??= new VideoPipe(
-      this.mod,
-      this.opts.videoCanvas,
-      this.tunable.videoBackend,
-      () => setTimeout(() => this.restartInSdr(), 0),
-      (codec) => this.undecodable(codec),
-    );
+    this.video ??= samsungPlayer()
+      ? new SamsungVideo(this.mod, this.opts.videoCanvas, (codec) => this.undecodable(codec), () => this.atPageSize())
+      : new VideoPipe(
+          this.mod,
+          this.opts.videoCanvas,
+          this.tunable.videoBackend,
+          () => setTimeout(() => this.restartInSdr(), 0),
+          (codec) => this.undecodable(codec),
+        );
     this.video.attach();
+    this.mod._pf_player_page?.(...(opts.page ?? [0, 0]));
     // A page already fullscreen locks the keyboard again for this stream, as `fullscreen` does.
     if (globalThis.document?.fullscreenElement) void keyboardLock()?.lock?.()?.catch(() => {});
     this.tier = this.tunable.statsTier;
@@ -1650,7 +1681,7 @@ export class Engine {
       this.inputSize = { width: v.width, height: v.height };
       this.input.tune({ streamWidth: v.width, streamHeight: v.height });
     }
-    this.input?.poll();
+    this.input?.poll(pageHasPads());
     // A pad chord in `poll` can end the stream; what follows would report it live again.
     if (!this.video) return;
     if (v?.width) {

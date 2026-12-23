@@ -46,6 +46,9 @@ const codecString = (codec: number, depth: number): string | undefined =>
 export interface Decodable {
   mask: number;
   tenBit: boolean;
+  /** How much larger than the page a stream is when nobody picked a size, as a fraction. Only a
+   *  Samsung set says one: its page is smaller than its panel. */
+  scale?: readonly [num: number, den: number];
 }
 
 /**
@@ -545,6 +548,10 @@ export class VideoPipe {
     delete this.mod.__pfOnAccessUnit;
   }
 }
+
+/** What the engine asks of whatever shows the video: `VideoPipe` here, `SamsungVideo` on a TV
+ *  with Samsung's player. */
+export type VideoSink = Pick<VideoPipe, "attach" | "present" | "snapshot" | "setDynamicRange" | "close">;
 
 /** Can this engine decode what a punktfunk host sends? Checked before dialling, so an engine
  *  without WebCodecs says so rather than connecting and showing black. */

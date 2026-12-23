@@ -226,6 +226,8 @@ Rust owns the protocol; TypeScript owns the browser. The library owns everything
 | `rust/host.rs` | Skia `DirectContext` over the canvas, the `Console`, the exported `pf_*` calls. |
 | `rust/transport.rs` | The datagram ring and `punktfunk_core`'s `Transport` over it. |
 | `rust/session.rs` | The handshake state machine and the pump that turns datagrams into access units. |
+| `rust/player.rs` | Samsung's TV player as a state machine: what a set is asked at start-up, its order of calls, its packets, when it is rebuilt. |
+| `rust/emss.rs` | The calls into Samsung's toolkit. The session feeds it straight, past the page. |
 | `rust/audio.rs` | The Opus plane: demuxed off the ring, RED-rebuilt, released in order. |
 | `rust/input.rs` | Keys, pointer and pads out as core's `InputEvent`s and gamepad snapshots. |
 | `rust/credential.rs` | The device key's protocol half: SPAKE2 role A, and the per-session signature. |
@@ -235,12 +237,14 @@ Rust owns the protocol; TypeScript owns the browser. The library owns everything
 | `src/pf-connect.ts` | Reaching a host, and checking its attestation before dialling. |
 | `src/host.ts` | The management API **through `@punktfunk/host/core`**. Effect stops at this file's edge. |
 | `src/video.ts` | `VideoDecoder` in, `VideoFrame` onto the plane. The only file that knows WebCodecs video. |
+| `src/video-samsung.ts` | The page's half of Samsung's player: the `<video>` under a see-through page. Chosen on a TV whose toolkit has it. |
 | `src/video-surface.ts` | The video plane, WebGL2. |
 | `src/video-surface-webgpu.ts` | The same seam on WebGPU — `importExternalTexture`, and the only HDR route either engine ships. |
 | `src/audio.ts` | `AudioDecoder` in, an `AudioWorklet` out. Suspended until a gesture, because a browser will not play sound unasked. |
 | `src/input.ts` | The only file that reads a `KeyboardEvent`, a `PointerEvent` or `navigator.getGamepads()`. |
 | `src/settings.ts` | What this browser prefers, in `localStorage` beside the known hosts. |
 | `src/pf-glue.ts` | Emscripten `--js-library`. **The only file that names a browser or GL object.** |
+| `vendor/samsung/` | Samsung's `--js-library` glue for that player, ported to this Emscripten by `port.py`, under its own licence. |
 | `src/emscripten.d.ts` | The wasm exports and the `--js-library` scope, typed once. |
 | `build.rs` | Names the glue to cargo, which does not track a `--js-library` input. |
 
@@ -258,12 +262,18 @@ visitor to each host. `Dockerfile` and `deploy/` package it.
 | `src/ui/types.ts` | The `Screen` a UI renders and the `Actions` it may emit. The seam between the two interfaces. |
 | `src/ui/shell.tsx` | The web-native interface, on React: `WebShell` is one external store of `Screen`, a component per kind, one live region. The default. |
 | `src/ui/{home,sheets,library,hud,settings}.tsx` | The screens, one file per shape. `pieces.tsx` is what they share. |
+| `src/ui/focus/` | Arrow keys, a TV remote and a controller steer the web shell. `engine.ts` moves DOM focus and names the marks a page can carry; `nearest.ts` picks where an arrow goes, `back.ts` is what Back does on each screen, `pad.ts` turns a controller into keys, `typing.ts` is when a text field opens for typing on a TV. |
 | `src/components/stagger.tsx` | The console's on-mount cadence, kept in step with its file of the same name: every page is a cascade its cards arrive in one after another, and nothing from `@unom/ui` moves until a `<Stagger root>` above it says so. |
+| `src/ui/grid-window.ts` | Which rows of the library's grid are mounted: the ones near the screen, and the one with the focus. |
+| `src/ui/cover-reads.ts` | Which covers are read, and when: the ones a mounted tile waits for, a few at a time. |
+| `src/ui/form.ts` | Which form the web shell draws in, desk or TV, and the `useForm()` a component reads it by. `styles.css` keys on the attributes it writes to `<html>`. |
+| `src/ui/hints.tsx` | The TV form's bottom row: what OK and Back do, in the glyphs of whatever steers. An element names its own OK with `data-ok`. |
 | `src/ui/console.ts` | The gamepad interface: `pf-console-ui` on a canvas, through `engine.console`. `?ui=console`. |
 | `src/ui/cjk-font.ts` | The console's CJK faces: the slice that holds each character it reports it drew as a box, fetched once. |
 | `src/ui/{fixtures.ts,screens.stories.tsx}` | Every `Screen` as a fixture, and the stories both harnesses render from it. |
 | `src/components/ui/*` | `@unom/ui` adapted to this app's tokens once — the management console's arrangement, and its corrections. |
-| `tools/screenshots.mjs` | Every screen as a PNG, from the Storybook build, at a desktop and a phone width. CI attaches them to each run. |
+| `tools/screenshots.mjs` | Every screen as a PNG, from the Storybook build, at a desktop and a phone width, and in the TV form at two TV sizes. CI attaches them to each run. |
+| `tools/focus-walk.mjs` | Steers every screen of the Storybook build by arrows, Back and a controller, and fails on a control nothing reaches. |
 | `src/styles.css` | Tailwind, and the brand token contract both `@unom/ui` and the shadcn vocabulary read. |
 
 `src/pf-glue.ts` is load-bearing, not a detail, and it has a constraint the others do not:
@@ -302,8 +312,14 @@ control, Tailwind on the shared brand tokens, and the console's own motion** —
 and a button there are one component on one palette, and a page here arrives the way a page
 there does: its cards one after another, the sidebar's entries rising in turn, a press answered
 at once. It carries one `aria-live` region every screen speaks through, focus
-lands on the field each screen is about, errors are `role="alert"`, and the library grid takes
-arrow keys — a grid someone can only tab through one tile at a time is not really a grid.
+lands on the field each screen is about, errors are `role="alert"`, and the arrow keys, a remote
+or a controller reach every control on every screen.
+
+The web shell has two forms. The **TV form** is the same pages for a device steered by a remote or
+a controller, read from across a room and drawn by a weak GPU: everything is larger, the focused
+element wears a strong ring, and glow, shadows and entrances are off. A packaged app and the
+browsers of TVs and game consoles get it by themselves; `?ui=tv` and `?ui=web` pick a form for one
+visit.
 
 ## The management API, done the way it is meant to be
 
@@ -333,10 +349,11 @@ and the SPAKE2 half runs against the host's own role B, which is the divergence 
 npm run check                            # tsc --noEmit in both packages; stripping types does not check them
 npm test                                 # node runs the .ts tests directly, no build step
 npm run storybook -w punktfunk-web       # every screen, from the fixtures, with no engine behind it
-npm run screenshots -w punktfunk-web     # after build-storybook: every screen as a PNG, desktop and phone
+npm run screenshots -w punktfunk-web     # after build-storybook: every screen as a PNG, desktop, phone and TV form
 cd packages/stream && cargo test         # the credential ceremony against the host's own SPAKE2 role B
 cargo clippy --target wasm32-unknown-emscripten --all-targets -- -D warnings   # the Rust and its tests that only compile for wasm
 ./scripts/pack-gate.sh                   # after a build: the packed library in an empty Vite project
+npm run focus-walk -w punktfunk-web      # after build-storybook: every screen steered without a mouse
 npm run cjk-e2e -w punktfunk-web         # after a build: a Japanese host name fetches its font slices, a Latin one none
 ```
 
@@ -391,3 +408,6 @@ Punktfunk, at your option — `SPDX-License-Identifier: MIT OR Apache-2.0`.
 The built app carries Noto Sans CJK under the
 [SIL Open Font License 1.1](https://openfontlicense.org); the licence ships beside the fonts as
 `fonts/cjk-<version>/LICENSE`.
+
+Samsung's TV player glue in `packages/stream/vendor/samsung/` is Samsung's, under the MIT or NCSA
+licence beside it.

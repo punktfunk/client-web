@@ -50,6 +50,7 @@ import {
   settings,
   type Shortcuts,
   statusOf,
+  type StreamOptions,
   type UnlockForm,
   unlockForm,
   unlockNeed,
@@ -63,6 +64,7 @@ import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { apiText } from "./words.ts";
 import { ConsoleUi } from "./ui/console.ts";
+import { CoverReads } from "./ui/cover-reads.ts";
 import { noop, WebShell } from "./ui/shell.tsx";
 import { type Live, liveGame } from "./running.ts";
 import type { HostCard, HostTools, ProfileCard, Screen, Tab, Ui } from "./ui/types.ts";
@@ -128,6 +130,11 @@ class App {
   private readonly art = new Map<string, string>();
   /** The covers being read for this shelf, so a redraw does not read one twice. */
   private readonly artReading = new Set<string>();
+  /** The covers that did not load. Each is read again once the shelf's titles are. */
+  private readonly artMissing = new Set<string>();
+  /** The covers the library page's tiles wait for, this shelf's only: a read that hangs on one host
+   *  must not hold up another's. */
+  private covers = this.coverReads();
   /** Data URLs of the profile pictures read so far, by their path on the host. */
   private readonly pictures = new Map<string, string>();
   private libraryFor: string | null = null;
@@ -176,7 +183,10 @@ class App {
   /** What a probe last said about each known host, and when. */
   private readonly reachCache = new Map<string, { reach: Reach; at: number }>();
   /** Hosts a wake went to that have not answered yet. */
-  private readonly waking = new Set<string>();
+  private readonly waking = new Map<string, Promise<boolean>>();
+  /** The host a stream waits on while it wakes. A new object per wait, so one that was cancelled
+   *  is told from the next. */
+  private wakingFor: { origin: string } | null = null;
   private probing = false;
   /** Each host's Screen section as last read, with the management API that writes its pick:
    *  the device token comes from a connection, so only hosts reached this visit have one. */
@@ -240,14 +250,25 @@ class App {
         // Otherwise a stream a card asked for is still what the retry is for.
         if (this.dropped) this.resumeOnReady = this.dropped;
         this.dropped = null;
-        if ("origin" in s && s.origin) this.reconnect(s.origin);
+        if (!("origin" in s) || !s.origin) return;
+        const { origin } = s;
+        if (this.asleep(origin)) return void this.wakeFirst(origin, () => this.reconnect(origin));
+        this.reconnect(origin);
       },
       // Leaving the profile gate goes back to the host, not away from it.
-      back: () => (this.gate ? this.cancelGate() : engine.disconnect()),
+      back: () => {
+        if (this.wakingFor) {
+          this.wakingFor = null;
+          return this.render(engine.current);
+        }
+        if (this.gate) this.cancelGate();
+        else engine.disconnect();
+      },
       play: (entry, profile) => this.play(entry, undefined, profile),
       pickProfile: (id) => this.pickProfile(id),
       unlock: (secret, stay) => this.unlock(secret, stay),
       setHidden: (entry, hidden, as) => this.setHidden(entry, hidden, as),
+      wantCover: (entry) => this.covers.want(entry),
       openHidden: (on) => void this.openHidden(on),
       switchProfile: (origin) => this.switchProfile(origin),
       forget: (origin) => this.forget(origin),
@@ -363,6 +384,10 @@ class App {
     if (this.settingsOpen) {
       return this.show({ kind: "settings", values: this.prefs, streaming: s.kind === "streaming" });
     }
+    if (this.wakingFor) {
+      const { origin } = this.wakingFor;
+      return this.show({ kind: "connecting", origin, phase: "waking", host: this.nameOf(origin) });
+    }
     // The library reaching its shelf's host is the library loading, not a sheet in its way.
     if (this.quiet && (s.kind === "reaching" || s.kind === "connecting")) return this.showLibrary();
     this.quiet = false;
@@ -389,6 +414,8 @@ class App {
         return this.show({ kind: "accept", origin: s.origin, url: s.acceptUrl, ...(again ? { again } : {}) });
       }
       case "unreachable":
+        // What a card says of the host, and whether trying again wakes it first.
+        this.reachCache.set(s.origin, { reach: "unreachable", at: Date.now() });
         return this.show({
           kind: "error",
           head: m.browser_no_answer_title(),
@@ -465,6 +492,8 @@ class App {
         this.watchRunning(s);
         // A load under way starts its own watch from its own seq.
         if (!this.libraryLoading) this.resumeWatch(s);
+        // Tiles kept from before the host was connected still wait for theirs.
+        this.covers.next();
         return this.showLibrary();
       }
       case "starting":
@@ -526,6 +555,7 @@ class App {
     this.tab = tab;
     this.link = null;
     this.gate = null;
+    this.wakingFor = null;
     if (FLOWS.has(s.kind) && !(this.quiet && tab === "library")) {
       this.quiet = false;
       this.engine.disconnect();
@@ -797,14 +827,19 @@ class App {
   /**
    * Wake a host through the page's server, which sits on its network where a browser cannot send
    * a magic packet. Then ask after it every few seconds, as it boots, until it answers or a minute
-   * has gone. `false` when no packet went out: refused or failed, which the page has said.
+   * has gone. `false` when no packet went out: refused or failed, which the page has said. A second
+   * ask joins the first.
    */
-  private async wake(origin: string): Promise<boolean> {
+  private wake(origin: string): Promise<boolean> {
     const url = this.configured.get(origin)?.wake;
-    if (!url) return false;
-    if (this.waking.has(origin)) return true;
-    this.waking.add(origin);
+    if (!url) return Promise.resolve(false);
+    const going = this.waking.get(origin) ?? this.sendWake(origin, url);
+    this.waking.set(origin, going);
     this.redrawLists();
+    return going;
+  }
+
+  private async sendWake(origin: string, url: string): Promise<boolean> {
     try {
       const r = await serverFetch()(url, { method: "POST" });
       if (r.status === 403 || r.status === 429) {
@@ -830,6 +865,25 @@ class App {
       this.waking.delete(origin);
       this.redrawLists();
     }
+  }
+
+  /** The host did not answer when last asked, and the page's server can wake it. Never so for the
+   *  console, which asks for its own wakes. */
+  private asleep(origin: string): boolean {
+    return this.web && !!this.configured.get(origin)?.wake && this.reachCache.get(origin)?.reach === "unreachable";
+  }
+
+  /** Wake a host, then go on with `then`: the wait is a screen of its own, and Cancel or another tab
+   *  drops it. A host that stays asleep leaves the page where it was, with a line that says so. */
+  private async wakeFirst(origin: string, then: () => void): Promise<void> {
+    const wait = { origin };
+    this.wakingFor = wait;
+    this.render(this.engine.current);
+    await this.wake(origin);
+    if (this.wakingFor !== wait) return;
+    this.wakingFor = null;
+    if (this.reachCache.get(origin)?.reach === "ok") then();
+    else this.render(this.engine.current);
   }
 
   /** Forget a host. From the trust screen this is "forget and pair again", so the reconnect
@@ -889,8 +943,7 @@ class App {
       if (this.libraryFor === s.origin) this.libraryLoading = false;
     }
     this.redrawLibrary();
-    // Art after the grid, per entry: the grid should appear before its covers do.
-    for (const entry of this.entries) this.readArt(s.host, s.origin, entry);
+    this.readShelfArt(s.host, s.origin);
   }
 
   /** Watch the shelf from `seq`, the first page's of the load that just landed, in place of any
@@ -938,19 +991,38 @@ class App {
     this.libraryError = undefined;
     this.libraryAt = Date.now();
     this.redrawLibrary();
-    for (const entry of this.entries) this.readArt(host, w.origin, entry);
+    this.readShelfArt(host, w.origin);
   }
 
-  /** Read `entry`'s cover for the shelf of `origin`, unless it is there or on its way. A cover
-   *  that arrives for another shelf, or twice, is released. */
-  private readArt(host: Host, origin: string, entry: LibraryEntry): void {
+  /** The covers of a shelf whose titles were just read, after its grid is drawn. The web shell's
+   *  tiles ask for theirs as they come near the screen. The console asks for none: it takes every
+   *  cover of the shelf. */
+  private readShelfArt(host: Host, origin: string): void {
+    this.artMissing.clear();
+    if (this.web) return this.covers.next();
+    for (const entry of this.entries) void this.readArt(host, origin, entry);
+  }
+
+  private coverReads(): CoverReads {
+    return new CoverReads((entry) => {
+      const host = this.shelfHost();
+      return host && this.libraryFor === this.currentShelf() ? this.readArt(host, this.libraryFor!, entry) : null;
+    });
+  }
+
+  /** Read `entry`'s cover for the shelf of `origin`. `null` when there is nothing to read: it is
+   *  there, on its way or missing. A cover that arrives for another shelf, or twice, is released. */
+  private readArt(host: Host, origin: string, entry: LibraryEntry): Promise<void> | null {
     const art = entry.art?.portrait ?? entry.art?.header;
-    if (!art || this.art.has(entry.id) || this.artReading.has(entry.id)) return;
+    if (!art || this.art.has(entry.id) || this.artReading.has(entry.id) || this.artMissing.has(entry.id)) return null;
     this.artReading.add(entry.id);
-    void host
+    // A cover that cannot load leaves its tile's placeholder. One cut off by a lost connection is
+    // not missing: it is read again once the host is back.
+    const missing = () => { if (this.libraryFor === origin && this.shelfHost() === host) this.artMissing.add(entry.id); };
+    return host
       .art(art)
       .then((url) => {
-        if (!url) return;
+        if (!url) return missing();
         if (this.libraryFor !== origin || this.art.has(entry.id)) {
           if (url.startsWith("blob:")) URL.revokeObjectURL(url);
           return;
@@ -958,8 +1030,7 @@ class App {
         this.art.set(entry.id, url);
         this.redrawLibrary();
       })
-      // A cover that cannot load leaves its tile's placeholder.
-      .catch(() => {})
+      .catch(missing)
       .finally(() => this.artReading.delete(entry.id));
   }
 
@@ -1003,7 +1074,7 @@ class App {
       if (at < 0 && entry.store !== undefined) {
         this.entries.splice(Math.min(this.hidAt.get(entry.id) ?? this.entries.length, this.entries.length), 0, entry);
         const host = this.shelfHost();
-        if (host && this.libraryFor) this.readArt(host, this.libraryFor, entry);
+        if (host && this.libraryFor) void this.readArt(host, this.libraryFor, entry);
       } else if (at < 0) {
         this.libraryAt = 0;
       }
@@ -1231,6 +1302,8 @@ class App {
     }
     this.art.clear();
     this.artReading.clear();
+    this.artMissing.clear();
+    this.covers = this.coverReads();
   }
 
   // --- settings and the window ------------------------------------------------------------
@@ -1267,7 +1340,7 @@ class App {
       if (!this.prefs.resizeStream || this.prefs.width !== 0) return;
       const now = this.engine.current;
       if (now.kind !== "streaming") return;
-      const [width, height] = size(this.uiCanvas);
+      const [width, height] = this.automaticSize();
       if (width === now.stats.width && height === now.stats.height) return;
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => {
@@ -1275,7 +1348,7 @@ class App {
         // the session may have ended while the timer ran.
         const then = this.engine.current;
         if (then.kind !== "streaming") return;
-        const [w, h] = size(this.uiCanvas);
+        const [w, h] = this.automaticSize();
         if (w === then.stats.width && h === then.stats.height) return;
         this.engine.reconfigure(w, h, this.prefs.fps);
       }, RESIZE_DEBOUNCE_MS);
@@ -1288,13 +1361,15 @@ class App {
    *  a click, which is the one moment the browser allows fullscreen. */
   private play(entry?: LibraryEntry, origin = this.currentShelf(), profile?: string): void {
     if (!origin) return;
-    if (this.web && this.prefs.fullscreen && !document.fullscreenElement) {
+    // A packaged app fills its screen already, and offers no such setting.
+    if (this.web && !packaged() && this.prefs.fullscreen && !document.fullscreenElement) {
       this.fullscreened = true;
       this.engine.fullscreen(true);
     }
     const s = this.engine.current;
     // `profile-locked`: the console's own prompt dials again from where the host left it.
     if ((s.kind === "ready" || s.kind === "profile-locked") && s.origin === origin) return this.start(entry, profile);
+    if (this.asleep(origin)) return void this.wakeFirst(origin, () => this.play(entry, origin, profile));
     this.quiet = false;
     this.resumeOnReady = { ...(entry ? { entry } : {}), ...(profile !== undefined ? { profile } : {}) };
     void this.engine.connect(this.targetOf(origin));
@@ -1530,12 +1605,18 @@ class App {
     void this.engine.connect(this.targetOf(origin));
   }
 
+  /** The stream size for this window when the person picked none. */
+  private automaticSize(): [number, number] {
+    return this.engine.automaticSize(...size(this.uiCanvas));
+  }
+
   /** The desktop stream the settings and the window ask for. */
-  private streamOptions(): { width: number; height: number; fps: number; bitrateKbps: number } {
-    const [fit, fitHeight] = size(this.uiCanvas);
+  private streamOptions(): StreamOptions {
+    const [fit, fitHeight] = this.automaticSize();
     return {
       width: this.prefs.width || fit,
       height: this.prefs.height || fitHeight,
+      ...(this.prefs.width || this.prefs.height ? {} : { page: size(this.uiCanvas) }),
       fps: this.prefs.fps,
       bitrateKbps: this.prefs.bitrateKbps,
     };
@@ -1635,15 +1716,14 @@ function size(canvas: HTMLCanvasElement): [number, number] {
 /**
  * Which interface to wear.
  *
- * `?ui=console` asks for the gamepad shell — the same `pf-console-ui` every other client draws,
- * which is what a TV or a controller wants, and what a packaged page is: an app on a TV, held by
- * a remote, with no address bar to ask. Anything else gets the web-native one on React, because
- * a browser is usually held by a mouse and a keyboard and the console cannot offer a text field.
+ * `?ui=console` asks for the gamepad shell, the same `pf-console-ui` every other client draws.
+ * Anything else gets the pages on React, which draw in the form the device needs (`ui/form.ts`):
+ * a packaged page on a TV gets their TV form, since a TV's GPU is too weak for the gamepad shell.
  */
 function pickUi(engine: Engine, uiCanvas: HTMLCanvasElement): Ui {
   const shell = new WebShell(document.body);
   const wanted = new URLSearchParams(location.search).get("ui");
-  return wanted === "console" || packaged() ? new ConsoleUi(engine, uiCanvas, shell) : shell;
+  return wanted === "console" ? new ConsoleUi(engine, uiCanvas, shell) : shell;
 }
 
 /** A host as a packaged page reaches it: the API over the plane's tunnel, the plane at the

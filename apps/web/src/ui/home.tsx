@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { m } from "../paraglide/messages.js";
 import { Body, PageHead } from "./frame.tsx";
+import { useSteer } from "./hints.tsx";
 import { bare, ErrorLine, labelOf, status, tileOf } from "./pieces.tsx";
 import type { Actions, HostCard, Screen } from "./types.ts";
 
@@ -32,9 +33,10 @@ const GRID = "m-0 grid list-none grid-cols-1 gap-card p-0 @lg:grid-cols-2 @3xl:g
 
 export function Home({ screen, actions }: { screen: HomeScreen; actions: Actions }): JSX.Element {
   const first = screen.hosts.length === 0;
+  const sub = useSteer() === "focus" ? m.console_home_title() : m.browser_hosts_sub();
   return (
     <Body>
-      <PageHead title={m.hosts_tab()} sub={first ? m.browser_hosts_sub_first() : m.browser_hosts_sub()}>
+      <PageHead title={m.hosts_tab()} sub={first ? m.browser_hosts_sub_first() : sub}>
         {!first && (
           <Button size="sm" variant="secondary" onClick={() => actions.setAdding(true)}>
             <Plus className="size-4" />
@@ -50,7 +52,7 @@ export function Home({ screen, actions }: { screen: HomeScreen; actions: Actions
         <div className="@container">
           {/* Its own cadence, tighter than the page's: a card a beat would make a wall of hosts
               take seconds to arrive. */}
-          <motion.ul {...staggerProps(ROW_GAP)} className={GRID}>
+          <motion.ul {...staggerProps(ROW_GAP)} className={GRID} data-autofocus>
             {screen.hosts.map((host) => (
               <HostTile key={host.origin} host={host} actions={actions} />
             ))}
@@ -102,10 +104,10 @@ function AddHostForm({ screen, actions }: { screen: HomeScreen; actions: Actions
   );
 }
 
-/** The tile's corners, and the card's: the tile's plus the card's 16 px padding (`p-4`), so the
- *  two curves run parallel. */
-const TILE_RADIUS = 10;
-const CARD_RADIUS = TILE_RADIUS + 16;
+/** The tile's corners, and the card's: the tile's plus the card's padding (`p-4`), so the two
+ *  curves run parallel. */
+const TILE_RADIUS = "0.625rem";
+const CARD_RADIUS = "1.625rem";
 
 /** The tile's fill and ink for what `tileOf` says. */
 const TILE = {
@@ -130,7 +132,7 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
   const tile = tileOf(host);
   const screen = host.screens && screenCard(host.screens);
   const line = screen ? `${state.text} · ${screen}` : state.text;
-  // A click wakes an asleep host the page's server can wake; once it answers, the next click streams.
+  // The page wakes such a host first, then streams.
   const asleep = !!host.wake && host.reach === "unreachable";
   if (editing) {
     const commit = (value: string) => {
@@ -148,7 +150,11 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
               // An IME's Enter and Escape pick or drop a candidate; they are not the player's.
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") commit(e.currentTarget.value);
-              if (e.key === "Escape") setEditing(false);
+              // Taken here, or the page would go back as well.
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setEditing(false);
+              }
             }}
             onBlur={(e) => commit(e.currentTarget.value)}
           />
@@ -168,9 +174,10 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
         <button
           type="button"
           disabled={host.waking}
-          onClick={() => (asleep ? actions.wake(host.origin) : actions.streamDesktop(host.origin))}
-          aria-label={`${asleep ? m.browser_hostcard_wake_a11y({ host: label }) : m.browser_hostcard_stream_a11y({ host: label })}, ${line}`}
+          onClick={() => actions.streamDesktop(host.origin)}
+          aria-label={`${m.browser_hostcard_stream_a11y({ host: label })}, ${line}`}
           title={host.plane ?? bare(host.origin)}
+          data-ok={asleep ? m.console_hint_wake_connect() : m.common_connect()}
         >
           <span className="flex min-w-0 items-center gap-3 pr-9 pointer-coarse:pr-11">
             <span className={cn("grid size-11 shrink-0 place-items-center", TILE[tile])} style={{ borderRadius: TILE_RADIUS }}>

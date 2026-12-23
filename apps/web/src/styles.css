@@ -5,6 +5,17 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Room for the sidebar's labels: a window from `lg` up, and any page at couch scale. A width in
+   `rem` in a media query ignores the root font size, and an Android TV's page is 960 px wide. */
+@custom-variant wide {
+  @media (width >= 64rem) {
+    @slot;
+  }
+  :root[data-scale="couch"] & {
+    @slot;
+  }
+}
+
 /* Pull @unom/ui's compiled component classes (bg-neutral, rounded-card, p-padding-card,
    ring-accent, h-input-height, material…) into the Tailwind scan so their utilities are not
    purged. npm hoists the package to the workspace root. */
@@ -80,7 +91,7 @@
 
   /* `EDGE_INSET` from pf-console-ui's theme.rs: the distance anything keeps from the screen
      edge. The one metric the console shell and this one share. */
-  --pf-inset: 24px;
+  --pf-inset: 1.5rem;
   /* The same inset from a side edge, clear of a phone's notch in landscape: the page is
      `viewport-fit=cover`, so it draws under it. */
   --pf-inset-left: max(var(--pf-inset), env(safe-area-inset-left));
@@ -90,10 +101,10 @@
 /* Map the palette to Tailwind colour/util tokens — both the shadcn vocabulary and @unom/ui's,
    resolved to one set of values. */
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 0.25rem);
+  --radius-md: calc(var(--radius) - 0.125rem);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 0.25rem);
   --radius-button: 9999px;
   --radius-card: calc(var(--radius) * 2);
   --radius-main: calc(var(--radius) * 2);
@@ -101,7 +112,7 @@
   --spacing-input-height: 3rem;
   --spacing-padding-card: 1.25rem;
   --spacing-card: 1.5rem;
-  --spacing-main: 15px;
+  --spacing-main: 0.9375rem;
   --spacing-inset: var(--pf-inset);
 
   --font-sans: var(--font-sans);
@@ -209,7 +220,8 @@
 }
 
 /* The exit hint and the captured-pointer line: six seconds on screen, the last 0.6 fading, as on
-   every client. */
+   every client. The captured-pointer line leaves by this animation alone, so the rules below
+   that stop animations keep it, as a cut instead of a fade. */
 @keyframes pf-exit-hint {
   0%,
   90% {
@@ -217,5 +229,125 @@
   }
   100% {
     opacity: 0;
+  }
+}
+
+.pf-exit-hint {
+  animation: pf-exit-hint 6s forwards;
+}
+
+/* ── The form (`ui/form.ts`), one block per field. ──────────────────────────────────────
+   These rules sit outside every layer, so they outrank Tailwind's utilities. The toaster's own
+   stylesheet is outside the layers too: only that is what `!important` is for here. */
+
+/* Couch scale: the root font size follows the viewport's height, and everything in `rem` with it.
+   `--pf-couch-step` is the root's size in px on a page 1080 px tall. The step is picked on glass. */
+:root[data-scale="couch"] {
+  --pf-couch-step: 20;
+  font-size: calc(var(--pf-couch-step) / 1080 * 100vh);
+}
+
+/* The toaster sizes itself in px. These are its own numbers, in `rem`. */
+:root[data-scale="couch"] [data-sonner-toaster] {
+  --width: 22.25rem !important;
+}
+:root[data-scale="couch"] [data-sonner-toast][data-styled="true"] {
+  gap: 0.375rem;
+  border-radius: 0.5rem;
+  padding: 1rem;
+  font-size: 0.8125rem;
+}
+:root[data-scale="couch"] [data-sonner-toast][data-styled="true"] [data-icon] {
+  width: 1rem;
+  height: 1rem;
+}
+:root[data-scale="couch"] [data-sonner-toast][data-styled="true"] [data-icon] svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+:root[data-scale="couch"] [data-sonner-toast][data-styled="true"] [data-button] {
+  height: 1.5rem;
+  padding-inline: 0.5rem;
+  font-size: 0.75rem;
+}
+
+/* Light paint: flat colour, no filter, nothing in motion but the focused element. A ring is a
+   box shadow too, in a variable of its own, so emptying the shadow's variable leaves it. */
+:root[data-paint="light"] *,
+:root[data-paint="light"] ::before,
+:root[data-paint="light"] ::after {
+  --tw-shadow: 0 0 #0000;
+  --tw-inset-shadow: 0 0 #0000;
+  filter: none;
+  backdrop-filter: none;
+}
+:root[data-paint="light"] [data-sonner-toast]:not(:focus-visible) {
+  box-shadow: none !important;
+}
+/* The glow goes and its ground stays: behind the page is the video canvas, not the body. */
+:root[data-paint="light"] .pf-aurora {
+  background: var(--background);
+}
+:root[data-paint="light"] :not(:focus),
+:root[data-paint="light"] ::before,
+:root[data-paint="light"] ::after {
+  transition: none !important;
+}
+:root[data-paint="light"] :not(.pf-exit-hint),
+:root[data-paint="light"] ::before,
+:root[data-paint="light"] ::after {
+  animation: none !important;
+}
+:root[data-paint="light"] .pf-exit-hint {
+  animation-timing-function: step-end;
+}
+
+/* Focus steering: one ring that reads from three metres, on whatever has the focus. An outline
+   takes the element's corners and grows them by the offset, so the two curves stay concentric.
+   `:focus`, because a controller is not a keyboard to the browser and `:focus-visible` may not
+   match. The three roles are containers that hold the focus for their rows. A game's tile wears
+   the ring on its poster, the part with corners. */
+:root[data-steer="focus"] {
+  --pf-ring-width: 0.25rem;
+  --pf-ring-offset: 0.1875rem;
+}
+:root[data-steer="focus"] :focus:not([role="dialog"], [role="menu"], [role="listbox"], [data-tile]),
+:root[data-steer="focus"] [data-tile]:focus > :first-child {
+  outline: var(--pf-ring-width) solid var(--ring);
+  outline-offset: var(--pf-ring-offset);
+}
+/* Set before the focus arrives, or an element that transitions its colours fades the ring in
+   from its text colour. */
+:root[data-steer="focus"] * {
+  outline-color: var(--ring);
+}
+/* Rows and tabs sit edge to edge in a box that clips them, so their ring is drawn inside. */
+:root[data-steer="focus"] :is([role^="menuitem"], [role="option"], [role="tab"]):focus {
+  outline-offset: calc(-1 * var(--pf-ring-width));
+}
+/* The desk's own focus ring would fill the gap between the element and the outline. */
+:root[data-steer="focus"] [class*="focus-visible"]:focus {
+  --tw-ring-shadow: 0 0 #0000;
+  --tw-ring-offset-shadow: 0 0 #0000;
+}
+/* Text has no corners of its own to follow. */
+:root[data-steer="focus"] a:focus {
+  border-radius: var(--radius-sm);
+}
+
+/* Reduced motion, in every form. Motion's own animations follow the setting by `MotionConfig`. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition: none !important;
+  }
+  :not(.pf-exit-hint),
+  ::before,
+  ::after {
+    animation: none !important;
+  }
+  .pf-exit-hint {
+    animation-timing-function: step-end;
   }
 }

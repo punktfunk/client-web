@@ -3,9 +3,9 @@
 //! raised the hold.
 
 use punktfunk_core::client::FeedbackOut;
-use punktfunk_core::packet::RFI_MAX_RANGE;
+use punktfunk_core::packet::{FLAG_SOF, RFI_MAX_RANGE};
 use punktfunk_core::quic::v2::dgram::Feedback;
-use punktfunk_core::reanchor::ReanchorGate;
+use punktfunk_core::reanchor::{Admission, AuAdmission, DecoderClass, ReanchorGate};
 use std::time::{Duration, Instant};
 
 /// The post-loss hold, and whether the page raised it on an unbroken stream rather than a loss.
@@ -86,6 +86,21 @@ pub fn on_index(next: &mut Option<u32>, pending: &mut Option<(u32, u32)>, index:
     }
 }
 
+/// Whether Samsung's player takes the unit at `index`, `gap` frames after the one before it. It
+/// shows every picture it decodes, so a picture must not reach it broken: after a loss it gets
+/// nothing until a key frame or the host's anchor. Called for every unit, in order.
+pub fn admit(rule: &mut AuAdmission, index: u32, gap: u32, flags: u32, key: bool) -> Admission {
+    let sof = if key { u32::from(FLAG_SOF) } else { 0 };
+    let step = rule.note(index, gap, flags | sof, DecoderClass::Strict, None);
+    if let Some(e) = step.ended {
+        println!(
+            "punktfunk-web: {} frames from {} withheld until {:?} {index}",
+            e.withheld, e.first, e.by
+        );
+    }
+    step
+}
+
 /// What to send once the throttle opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -147,7 +162,7 @@ pub fn pump_asks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR};
+    use punktfunk_core::packet::{USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT};
 
     #[test]
     fn a_gap_names_the_lost_range_until_it_is_asked() {
@@ -162,6 +177,27 @@ mod tests {
         assert_eq!(on_index(&mut next, &mut pending, 13), Step::Straggler);
         assert_eq!(take_ask(false, &mut pending), Some(Ask::Rfi(12, 16)));
         assert_eq!(take_ask(false, &mut pending), None, "asked once");
+    }
+
+    /// Nothing between a loss and the picture that repairs it reaches Samsung's player. A key
+    /// frame is known by its bytes, whatever its flags say, and a wave is not enough: the player
+    /// would show it sweeping, so it asks for a key frame.
+    #[test]
+    fn a_player_gets_nothing_between_a_loss_and_its_repair() {
+        let mut rule = AuAdmission::default();
+        let mut admit = |index, gap, flags, key| {
+            let step = admit(&mut rule, index, gap, flags, key);
+            (!step.withhold, step.ask_keyframe)
+        };
+        assert_eq!(admit(1, 0, 0, false), (true, false));
+        assert_eq!(admit(4, 2, 0, false), (false, false), "names the lost ones");
+        assert_eq!(admit(5, 0, 0, false), (false, false));
+        assert_eq!(admit(6, 0, USER_FLAG_RECOVERY_ANCHOR, false), (true, false));
+        assert_eq!(admit(7, 0, 0, false), (true, false));
+        assert_eq!(admit(9, 1, USER_FLAG_RECOVERY_POINT, false), (false, true));
+        assert_eq!(admit(10, 0, 0, false), (false, true), "asks until it comes");
+        assert_eq!(admit(11, 0, 0, true), (true, false));
+        assert_eq!(admit(12, 0, 0, false), (true, false));
     }
 
     #[test]

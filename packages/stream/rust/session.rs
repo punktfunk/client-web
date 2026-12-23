@@ -15,6 +15,8 @@
 
 use crate::abr::Abr;
 use crate::credential;
+use crate::emss;
+use crate::player::{Decoding, Format};
 use crate::recovery::{self, Ask, Freeze, Step};
 use crate::transport::{send_feedback, WebTransportDatagrams};
 use punktfunk_core::client::FeedbackOut;
@@ -34,7 +36,7 @@ use punktfunk_core::quic::{
     CursorShape, Hello, LaunchOutcome, LinkFacts, PairChallenge, PairResult, PipelineGap,
     Reconfigure, Reconfigured, Refused, SetBitrate,
 };
-use punktfunk_core::reanchor::GateVerdict;
+use punktfunk_core::reanchor::{AuAdmission, GateVerdict};
 use punktfunk_core::session::{MediaV2, Session};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -111,6 +113,8 @@ struct Client {
     /// The shared post-loss freeze: the page withholds decoded frames until the stream
     /// re-anchors, as every native client does. It knows whether the page raised it.
     freeze: Freeze,
+    /// What Samsung's player is kept from after a loss.
+    admission: AuAdmission,
     /// The frame index the next access unit should carry; a jump is a loss.
     next_index: Option<u32>,
     /// A lost range not yet asked for (the throttle held it), widened by later gaps.
@@ -162,6 +166,7 @@ impl Client {
             text: String::new(),
             quality: hud::QualityState::default(),
             freeze: Freeze::default(),
+            admission: AuAdmission::default(),
             next_index: None,
             pending_rfi: None,
             asks: FeedbackOut::default(),
@@ -173,6 +178,31 @@ impl Client {
             cursor_flags: 0,
             pending: 0,
             asked: None,
+        }
+    }
+
+    /// What the host sends, at `hz`, for Samsung's player.
+    fn format(&self, hz: u32) -> Option<Format> {
+        Some(Format {
+            codec: self.codec?,
+            width: self.width,
+            height: self.height,
+            hz,
+            depth: self.depth,
+        })
+    }
+
+    /// The decoder can resume only on an IDR: hold the picture, and ask for one now.
+    fn request_keyframe(&mut self) {
+        let now = Instant::now();
+        self.freeze.step(true, |g| g.arm(now));
+        self.pending_rfi = None;
+        if self.phase == Phase::Live {
+            self.last_ask = Some(now);
+            send_feedback(&self.asks.ask(None, true, now));
+            if let Some(abr) = self.abr.as_mut() {
+                abr.on_keyframe_ask(self.freeze.starved());
+            }
         }
     }
 }
@@ -250,16 +280,27 @@ pub extern "C" fn pf_session_reset() {
 /// Ask the host to switch to `width` x `height` at `fps` without reconnecting (a window resize).
 ///
 /// No-op unless a session is live and the size differs from the one last asked for, or the
-/// current one when nothing is pending. Dimensions must be even (4:2:0); the caller rounds. The
+/// current one when nothing is pending. Dimensions must be even (4:2:0); the caller rounds. A codec
+/// Samsung's player gave up above the page's size is asked for at the page's ([`emss::fit`]). The
 /// host answers with `Reconfigured`, handled in [`pf_ctl_recv`].
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
     CLIENT.with(|c| {
         let mut c = c.borrow_mut();
-        if c.phase != Phase::Live || c.asked.unwrap_or((c.width, c.height)) == (width, height) {
+        let size = (width, height);
+        let (width, height) = c.codec.map_or(size, |codec| emss::fit(codec, size));
+        c.request_size(width, height, fps);
+    });
+}
+
+impl Client {
+    /// See [`pf_session_reconfigure`].
+    fn request_size(&mut self, width: u32, height: u32, fps: u32) {
+        let last = self.asked.unwrap_or((self.width, self.height));
+        if self.phase != Phase::Live || last == (width, height) {
             return;
         }
-        c.asked = Some((width, height));
+        self.asked = Some((width, height));
         send(&Reconfigure {
             mode: punktfunk_core::config::Mode {
                 width,
@@ -278,7 +319,7 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
             display_mm: punktfunk_core::quic::DisplaySize::Kept,
             monitor_mm: punktfunk_core::quic::DisplaySize::Kept,
         });
-    });
+    }
 }
 
 pub fn host_caps() -> u8 {
@@ -339,7 +380,8 @@ thread_local! {
     /// What this browser decodes, and whether it can show HDR10, as the next `Hello` offers them.
     /// The page's to say, not one session's, so a reset leaves them.
     static CODECS: std::cell::Cell<u8> = const { std::cell::Cell::new(punktfunk_core::quic::CODEC_H264) };
-    static HDR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The 10-bit bits of `Hello::video_caps`.
+    static DEPTH_CAPS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// The codec the person picked, or `None` for the host's own order.
     static PREFERRED: std::cell::Cell<Option<Codec>> = const { std::cell::Cell::new(None) };
     /// The page asks for a profile's PIN or password, so `Hello` offers the unlock.
@@ -390,18 +432,25 @@ pub extern "C" fn pf_session_pending() -> u32 {
 }
 
 /// The codecs this browser decodes (`CODEC_*` bits), from the page's `isConfigSupported` probe
-/// less those it failed to decode, whether it presents BT.2020 PQ, and the one codec bit to ask
-/// for first (`0`: the host's order). An empty mask offers H.264: the host reads `0` as an old
-/// HEVC-only client. A preference that is not one codec this browser decodes is dropped.
+/// less those it failed to decode, the depth it shows (`0` 8 bits, `1` 10 bits with BT.2020 PQ,
+/// `2` 10 bits in SDR alone), and the one codec bit to ask for first (`0`: the host's order). An
+/// empty mask offers H.264: the host reads `0` as an old HEVC-only client. A preference that is
+/// not one codec this browser decodes is dropped.
 #[unsafe(no_mangle)]
-pub extern "C" fn pf_session_codecs(mask: u32, hdr: u32, preferred: u32) {
-    use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+pub extern "C" fn pf_session_codecs(mask: u32, depth: u32, preferred: u32) {
+    use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
     let offered = match mask as u8 & (CODEC_H264 | CODEC_HEVC | CODEC_AV1) {
         0 => CODEC_H264,
         m => m,
     };
     CODECS.with(|c| c.set(offered));
-    HDR.with(|h| h.set(hdr != 0));
+    DEPTH_CAPS.with(|d| {
+        d.set(match depth {
+            0 => 0,
+            1 => VIDEO_CAP_10BIT | VIDEO_CAP_HDR,
+            _ => VIDEO_CAP_10BIT,
+        });
+    });
     PREFERRED.with(|p| {
         p.set(Codec::from_bit(
             u8::try_from(preferred).unwrap_or(0) & offered,
@@ -523,11 +572,7 @@ pub unsafe extern "C" fn pf_session_hello(
             // `HOST_TIMING`: the host's own share of each frame, which the overlay reports.
             video_caps: punktfunk_core::quic::VIDEO_CAP_PROBE_SEQ
                 | punktfunk_core::quic::VIDEO_CAP_HOST_TIMING
-                | if HDR.with(std::cell::Cell::get) {
-                    punktfunk_core::quic::VIDEO_CAP_10BIT | punktfunk_core::quic::VIDEO_CAP_HDR
-                } else {
-                    0
-                },
+                | DEPTH_CAPS.with(std::cell::Cell::get),
             audio_channels: crate::audio::requested_channels(),
             // What `VideoDecoder` said it takes; H.264 always.
             video_codecs: CODECS.with(std::cell::Cell::get),
@@ -775,6 +820,8 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
                     // SAFETY: plain integers to a JavaScript function that returns before this does.
                     unsafe { video_config(c) };
                 }
+                let format = c.format(r.mode.refresh_hz).filter(|_| r.accepted);
+                emss::reconfigured(format);
             }
         }
         BitrateChanged::TYPE => {
@@ -879,6 +926,7 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
     c.access_secs = welcome.expires_in_secs;
     c.access_seq = c.access_seq.wrapping_add(1);
     c.freeze = Freeze::default();
+    c.admission = AuAdmission::default();
     c.next_index = None;
     c.pending_rfi = None;
     c.asks = FeedbackOut::default();
@@ -899,6 +947,9 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
             send(&Ready {});
             // SAFETY: plain integers to a JavaScript function that returns before this does.
             unsafe { video_config(c) };
+            if let Some(format) = c.format(welcome.mode.refresh_hz) {
+                emss::configure(format);
+            }
             println!(
                 "punktfunk-web: session live, codec {} at {}x{}",
                 welcome.codec.as_str(),
@@ -913,10 +964,11 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
     }
 }
 
-/// Drain the ring, FEC-check and reassemble it, and hand each finished access unit to the page;
-/// the media arrives unsealed, so nothing is decrypted here. Send the host the recovery asks and
-/// the bitrate driver's report windows, and play whatever rumble is due. Returns how many units
-/// were delivered. Called as datagrams land, once per burst, and once per `requestAnimationFrame`.
+/// Drain the ring, FEC-check and reassemble it, and hand each finished access unit to the page, or
+/// to Samsung's player; the media arrives unsealed, so nothing is decrypted here. Send the host
+/// the recovery asks and the bitrate driver's report windows, and play whatever rumble is due.
+/// Returns how many units were delivered. Called as datagrams land, once per burst, and once per
+/// `requestAnimationFrame`.
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_session_pump() -> u32 {
     crate::rumble::pump();
@@ -925,6 +977,18 @@ pub extern "C" fn pf_session_pump() -> u32 {
         if c.phase != Phase::Live {
             return 0;
         }
+        let samsung = emss::on();
+        if samsung {
+            let wants = emss::tick();
+            if wants.key {
+                c.request_keyframe();
+            }
+            if let Some((width, height)) = wants.size {
+                let fps = c.fps;
+                c.request_size(width, height, fps);
+            }
+            c.decoder_accel = emss::decoding().map_or(0, accel);
+        }
         let Client {
             session,
             hud,
@@ -932,6 +996,7 @@ pub extern "C" fn pf_session_pump() -> u32 {
             codec,
             frames,
             freeze,
+            admission,
             next_index,
             pending_rfi,
             last_ask,
@@ -943,6 +1008,7 @@ pub extern "C" fn pf_session_pump() -> u32 {
             return 0;
         };
         let mut delivered = 0;
+        let mut want_keyframe = false;
         // `poll_frame` returns an error when the ring is empty, which is the non-blocking
         // contract rather than a failure — stop draining and come back next frame.
         while let Ok(frame) = session.poll_frame() {
@@ -954,17 +1020,18 @@ pub extern "C" fn pf_session_pump() -> u32 {
                 continue;
             }
             // Frames are numbered consecutively: a jump is a lost frame, and everything after it
-            // predicts from a picture the decoder never got. Hold at once (the decoder still takes
-            // every frame, so a wave can heal it) and ask for the range.
-            match recovery::on_index(next_index, pending_rfi, frame.frame_index) {
-                Step::Deliver => {}
+            // predicts from a picture the decoder never got. Hold at once (the page's decoder still
+            // takes every frame, so a wave can heal it) and ask for the range.
+            let gap = match recovery::on_index(next_index, pending_rfi, frame.frame_index) {
+                Step::Deliver => 0,
                 Step::Gap(gap) => {
                     freeze.step(false, |g| {
                         g.arm_expecting_drops(Instant::now(), u64::from(gap))
                     });
+                    gap
                 }
                 Step::Straggler => continue,
-            }
+            };
             asks.on_frame(frame.frame_index, frame.flags);
             if let Some(abr) = abr.as_mut() {
                 abr.on_au(frame.flags);
@@ -974,21 +1041,31 @@ pub extern "C" fn pf_session_pump() -> u32 {
                 receipts.pop_front();
             }
             receipts.push_back((frame.pts_ns / 1000, frame.received_ns));
-            let key = i32::from(crate::keyframe::is_keyframe(&frame.data, codec));
-            // SAFETY: the page reads `len` bytes at `ptr` and returns before this does; `frame`
-            // owns the buffer for the whole call. R3: what crosses is the encoded access unit,
-            // never a decoded pixel. Whole µs, as WebCodecs keeps a timestamp and the page looks
-            // each frame's flags up by it.
-            unsafe {
-                pf_video_au(
-                    frame.data.as_ptr(),
-                    frame.data.len() as u32,
-                    (frame.pts_ns / 1000) as f64,
-                    key,
-                    frame.flags,
-                )
-            };
+            let key = crate::keyframe::is_keyframe(&frame.data, codec);
             delivered += 1;
+            if samsung {
+                emss::on_epoch(frame.epoch);
+                let step = recovery::admit(admission, frame.frame_index, gap, frame.flags, key);
+                want_keyframe |= step.ask_keyframe;
+                // The player shows every picture it decodes, so a unit it took is a unit shown.
+                if !step.withhold && emss::feed(&frame.data, key, frame.pts_ns / 1000) {
+                    freeze.step(false, |g| g.on_decoded(frame.flags, key, Instant::now()));
+                }
+            } else {
+                // SAFETY: the page reads `len` bytes at `ptr` and returns before this does; `frame`
+                // owns the buffer for the whole call. R3: what crosses is the encoded access unit,
+                // never a decoded pixel. Whole µs, as WebCodecs keeps a timestamp and the page looks
+                // each frame's flags up by it.
+                unsafe {
+                    pf_video_au(
+                        frame.data.as_ptr(),
+                        frame.data.len() as u32,
+                        (frame.pts_ns / 1000) as f64,
+                        i32::from(key),
+                        frame.flags,
+                    )
+                };
+            }
             if delivered >= 240 {
                 break; // a burst this large means the page is behind; let it draw.
             }
@@ -999,7 +1076,7 @@ pub extern "C" fn pf_session_pump() -> u32 {
         // as RFI, which a capable host answers with a clean P or a wave instead of an IDR.
         let now = Instant::now();
         let dropped = session.stats().frames_dropped;
-        let want_keyframe = freeze.step(false, |g| g.poll(dropped, now));
+        want_keyframe |= freeze.step(false, |g| g.poll(dropped, now));
         let ask = recovery::pump_asks(want_keyframe, pending_rfi, last_ask, asks, now, |fb| {
             send_feedback(fb);
         });
@@ -1064,19 +1141,15 @@ pub extern "C" fn pf_gate_no_output() {
 /// picture.
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_request_keyframe() {
-    CLIENT.with(|c| {
-        let c = &mut *c.borrow_mut();
-        let now = Instant::now();
-        c.freeze.step(true, |g| g.arm(now));
-        c.pending_rfi = None;
-        if c.phase == Phase::Live {
-            c.last_ask = Some(now);
-            send_feedback(&c.asks.ask(None, true, now));
-            if let Some(abr) = c.abr.as_mut() {
-                abr.on_keyframe_ask(c.freeze.starved());
-            }
-        }
-    });
+    CLIENT.with(|c| c.borrow_mut().request_keyframe());
+}
+
+/// A [`Decoding`] as [`pf_video_decoder`] says it.
+fn accel(decoding: Decoding) -> u32 {
+    match decoding {
+        Decoding::Hardware => 1,
+        Decoding::Software => 2,
+    }
 }
 
 /// Unix ms from the page's `Date.now()`, the clock `SystemTime` reads here, as ns.
@@ -1145,12 +1218,12 @@ pub extern "C" fn pf_hud_drain(skipped: u32) {
         snap.auto_rate = c.bitrate_kbps == 0;
         (snap.width, snap.height, snap.refresh_hz) = (c.width, c.height, c.fps);
         snap.codec = c.codec.map_or("", Codec::label).into();
+        let decoder = if emss::on() { "Samsung" } else { "WebCodecs" };
         snap.decoder = match c.decoder_accel {
-            1 => "WebCodecs, hardware",
-            2 => "WebCodecs, software",
-            _ => "WebCodecs",
-        }
-        .into();
+            1 => format!("{decoder}, hardware"),
+            2 => format!("{decoder}, software"),
+            _ => decoder.into(),
+        };
         let rtt = crate::transport::rtt_us();
         snap.rtt_us = (rtt > 0).then_some(rtt);
         hud::quality(&snap, &mut c.quality);
