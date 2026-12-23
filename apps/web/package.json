@@ -19,6 +19,7 @@
     "prebuild-storybook": "npm run l10n",
     "build-storybook": "storybook build",
     "screenshots": "node tools/screenshots.mjs",
+    "focus-walk": "node tools/focus-walk.mjs",
     "cjk-e2e": "node tools/cjk-e2e.mjs"
   },
   "dependencies": {

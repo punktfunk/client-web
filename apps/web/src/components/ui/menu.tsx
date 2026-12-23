@@ -6,8 +6,13 @@ import { DropdownMenu } from "radix-ui";
 import type { ComponentProps } from "react";
 
 export const Menu = DropdownMenu.Root;
-export const MenuTrigger = DropdownMenu.Trigger;
 export const MenuRadioGroup = DropdownMenu.RadioGroup;
+
+/** Motion answers Enter on a pressable button with a pointer press of its own, which radix would
+ *  take for a click and close the menu the key just opened. */
+export const MenuTrigger = (props: ComponentProps<typeof DropdownMenu.Trigger>) => (
+  <DropdownMenu.Trigger onPointerDown={(e) => { if (!e.nativeEvent.isTrusted) e.preventDefault(); }} {...props} />
+);
 
 const ITEM = cn(
   "flex cursor-default items-center gap-2 rounded-md px-2.5 py-2 outline-none select-none",

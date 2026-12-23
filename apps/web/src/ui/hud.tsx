@@ -1,11 +1,11 @@
 // The overlay over a live picture. Out of the way by default — this is the screen someone came
 // for — and brought back by a pointer, a key or a tap, then hidden again.
 
-import { type HudCorner, type HudLine, tvBack } from "@punktfunk/stream";
+import type { HudCorner, HudLine } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { Maximize, Menu, MousePointer2, Settings } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { type JSX, type KeyboardEvent as ReactKeyboardEvent, useEffect, useState } from "react";
+import { type JSX, useEffect, useState } from "react";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -68,13 +68,16 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
   return (
     <>
       {/* Hidden means gone, not transparent: a 0-opacity toolbar still takes the pointer, and
-          this one sits over a game. */}
+          this one sits over a game. An arrow up from the open menu reaches it, and it shows for
+          as long as focus is on it; with the menu closed every key is the game's. */}
       <div
         role="toolbar"
         aria-label={m.browser_hud_toolbar_a11y()}
+        data-pf-keys={screen.menu ? "local" : undefined}
         className={cn(
           "pointer-events-auto m-3 flex max-w-[calc(100vw-1.5rem)] items-center gap-2 rounded-full border border-border bg-card/95 py-1.5 pr-2 pl-3 shadow-lg transition-[opacity,transform] duration-400 *:shrink-0",
           idle && !screen.diagnostics && "pointer-events-none -translate-y-2 opacity-0",
+          screen.menu && "has-[:focus-visible]:translate-y-0 has-[:focus-visible]:opacity-100",
         )}
       >
         {/* The quality dot doubles as the diagnostics toggle. */}
@@ -173,40 +176,22 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
  * (`overlay_actions.rs`). End stream and End game ask twice, as there.
  * `data-pf-keys` keeps the menu's keys on the page rather than the host.
  *
- * By remote: Back opened it and Back closes it, the arrows move between the rows, Enter picks.
- * Steered by focus, the row focused first is Disconnect, which keeps the game: a Back-then-Enter by
+ * By keys (`focus/engine.ts`): Back opened it and Back closes it, the arrows move between the rows
+ * and up into the toolbar, Enter picks. Steered by focus, the row focused first is Disconnect, which keeps the game: a Back-then-Enter by
  * reflex must not end what someone is playing.
  */
 function QuickMenu({ screen, actions }: { screen: Extract<Screen, { kind: "streaming" }>; actions: Actions }): JSX.Element {
   const [armed, setArmed] = useState(false);
   const [endArmed, setEndArmed] = useState(false);
   const keysFirst = useForm().steer === "focus";
-  useEffect(() => {
-    const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape" || tvBack(e)) {
-        e.preventDefault();
-        actions.openMenu(false);
-      }
-    };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [actions]);
-  const rows = (e: ReactKeyboardEvent<HTMLElement>) => {
-    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
-    if (!step) return;
-    e.preventDefault();
-    const items = [...e.currentTarget.querySelectorAll<HTMLElement>("[role=menuitem]:not([disabled])")];
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    items[(at + step + items.length) % items.length]?.focus();
-  };
   const item = "w-full justify-start";
   return (
     <Card
       role="menu"
       aria-label={m.browser_ring_menu_a11y()}
       data-pf-keys="local"
+      data-autofocus
       className="flex flex-col gap-1 bg-card/95 p-2"
-      onKeyDown={rows}
     >
       <Button
         role="menuitem"

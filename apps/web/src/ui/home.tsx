@@ -50,7 +50,7 @@ export function Home({ screen, actions }: { screen: HomeScreen; actions: Actions
         <div className="@container">
           {/* Its own cadence, tighter than the page's: a card a beat would make a wall of hosts
               take seconds to arrive. */}
-          <motion.ul {...staggerProps(ROW_GAP)} className={GRID}>
+          <motion.ul {...staggerProps(ROW_GAP)} className={GRID} data-autofocus>
             {screen.hosts.map((host) => (
               <HostTile key={host.origin} host={host} actions={actions} />
             ))}
@@ -148,7 +148,11 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
               // An IME's Enter and Escape pick or drop a candidate; they are not the player's.
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") commit(e.currentTarget.value);
-              if (e.key === "Escape") setEditing(false);
+              // Taken here, or the page would go back as well.
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setEditing(false);
+              }
             }}
             onBlur={(e) => commit(e.currentTarget.value)}
           />

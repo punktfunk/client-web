@@ -1,9 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { toast, Toaster } from "@unom/ui/toast";
+import { toast } from "@unom/ui/toast";
 import { type JSX, useEffect, useState } from "react";
 import { fn } from "storybook/test";
 import { noop, SCREENS } from "./fixtures.ts";
-import { ShellFrame, TOAST_OFFSET } from "./shell.tsx";
+import { ShellFrame, Toasts } from "./shell.tsx";
 import type { Actions, Screen } from "./types.ts";
 
 /** Every action as a spy, so a click shows up in the Actions panel instead of vanishing. */
@@ -80,6 +80,7 @@ export const StreamingHint = of(SCREENS["streaming-hint"]);
 export const StreamingDiagnostics = of(SCREENS["streaming-diagnostics"]);
 export const StreamingCaptured = of(SCREENS["streaming-captured"]);
 export const StreamingMenu = of(SCREENS["streaming-menu"]);
+export const SettingsStreaming = of(SCREENS["settings-streaming"]);
 export const ErrorCard = of(SCREENS["error"]);
 
 /** The one screen with controls that must visibly respond, so it keeps a copy of its values. */
@@ -98,7 +99,7 @@ function Said({ screen, actions, say }: { screen: Screen; actions: Actions; say:
   return (
     <>
       <ShellFrame screen={screen} actions={actions} />
-      <Toaster offset={TOAST_OFFSET} />
+      <Toasts />
     </>
   );
 }

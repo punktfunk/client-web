@@ -63,7 +63,7 @@ export function Frame({
           <BrandMark className="size-7 shrink-0 drop-shadow-[0_2px_12px_rgba(108,91,243,0.45)]" animate={false} />
           <Wordmark className="hidden h-4 w-auto wide:block" animate={false} />
         </div>
-        <motion.nav aria-label={m.browser_nav_main_a11y()} initial="from" animate="enter" {...staggerProps()} className="flex flex-1 flex-col gap-1">
+        <motion.nav aria-label={m.browser_nav_main_a11y()} initial="from" animate="enter" {...staggerProps()} className="flex flex-1 flex-col gap-1" data-focus-group="nav">
           {TABS.map(({ tab: t, icon, label }) => (
             <SidebarItem
               key={t}
@@ -92,8 +92,11 @@ export function Frame({
             <Wordmark className="h-3.5 w-auto" animate={false} />
           </span>
         </header>
-        {/* The page scrolls, the sidebar does not. `pb-20` leaves the phone's tab bar room. */}
-        <main className="min-w-0 flex-1 overflow-y-auto overscroll-contain pb-20 sm:pb-0">{children}</main>
+        {/* The page scrolls, the sidebar does not. `pb-20` leaves the phone's tab bar room, and
+            `scroll-pb-20` keeps a focused control from scrolling to rest under it. */}
+        <main className="min-w-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-20 pb-20 sm:scroll-pb-0 sm:pb-0" data-focus-group="page">
+          {children}
+        </main>
       </div>
 
       <motion.nav
@@ -103,6 +106,7 @@ export function Frame({
         variants={BAR}
         className="fixed inset-x-0 bottom-0 z-50 flex border-t bg-card/95 backdrop-blur sm:hidden"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+        data-focus-group="nav"
       >
         {TABS.map(({ tab: t, icon: Icon, label }) => (
           <motion.button
