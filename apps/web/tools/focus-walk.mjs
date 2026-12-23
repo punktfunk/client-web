@@ -68,6 +68,7 @@ const WALKS = [
   { story: "seat-wait", back: "back()" },
   { story: "waiting", back: "cancelRequest()" },
   { story: "connecting", back: "back()" },
+  { story: "waking", back: "back()" },
   { story: "accept", back: "back()" },
   { story: "trust", back: "back()" },
   { story: "link", back: "followLink(false)" },

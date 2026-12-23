@@ -130,7 +130,7 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
   const tile = tileOf(host);
   const screen = host.screens && screenCard(host.screens);
   const line = screen ? `${state.text} · ${screen}` : state.text;
-  // A click wakes an asleep host the page's server can wake; once it answers, the next click streams.
+  // The page wakes such a host first, then streams.
   const asleep = !!host.wake && host.reach === "unreachable";
   if (editing) {
     const commit = (value: string) => {
@@ -172,10 +172,10 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
         <button
           type="button"
           disabled={host.waking}
-          onClick={() => (asleep ? actions.wake(host.origin) : actions.streamDesktop(host.origin))}
-          aria-label={`${asleep ? m.browser_hostcard_wake_a11y({ host: label }) : m.browser_hostcard_stream_a11y({ host: label })}, ${line}`}
+          onClick={() => actions.streamDesktop(host.origin)}
+          aria-label={`${m.browser_hostcard_stream_a11y({ host: label })}, ${line}`}
           title={host.plane ?? bare(host.origin)}
-          data-ok={asleep ? m.hostcard_wake() : m.common_connect()}
+          data-ok={asleep ? m.console_hint_wake_connect() : m.common_connect()}
         >
           <span className="flex min-w-0 items-center gap-3 pr-9 pointer-coarse:pr-11">
             <span className={cn("grid size-11 shrink-0 place-items-center", TILE[tile])} style={{ borderRadius: TILE_RADIUS }}>

@@ -27,6 +27,7 @@ export const HomeAdd = of(SCREENS["home-add"]);
 export const HomeFirstRun = of(SCREENS["home-first-run"]);
 export const HomeError = of(SCREENS["home-error"]);
 export const Connecting = of(SCREENS["connecting"]);
+export const Waking = of(SCREENS["waking"]);
 export const Starting = of(SCREENS["starting"]);
 export const Accept = of(SCREENS["accept"]);
 export const Pair = of(SCREENS["pair"]);

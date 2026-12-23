@@ -228,7 +228,7 @@ function announce(s: Screen): string {
   switch (s.kind) {
     case "home": return s.error ? s.error : s.busy ? m.browser_announce_connecting_a11y() : m.browser_announce_hosts_a11y({ count: s.hosts.length });
     case "accept": return m.browser_announce_accept_a11y();
-    case "connecting": return m.browser_announce_connecting_to_a11y({ host: s.origin });
+    case "connecting": return s.phase === "waking" ? m.dial_waking({ host: s.host ?? s.origin }) : m.browser_announce_connecting_to_a11y({ host: s.origin });
     case "pair": return s.error ?? m.browser_announce_pair_a11y();
     case "waiting": {
       const waiting = m.browser_announce_waiting_a11y({ name: s.name });
