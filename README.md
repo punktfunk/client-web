@@ -226,6 +226,8 @@ Rust owns the protocol; TypeScript owns the browser. The library owns everything
 | `rust/host.rs` | Skia `DirectContext` over the canvas, the `Console`, the exported `pf_*` calls. |
 | `rust/transport.rs` | The datagram ring and `punktfunk_core`'s `Transport` over it. |
 | `rust/session.rs` | The handshake state machine and the pump that turns datagrams into access units. |
+| `rust/player.rs` | Samsung's TV player as a state machine: what a set is asked at start-up, its order of calls, its packets, when it is rebuilt. |
+| `rust/emss.rs` | The calls into Samsung's toolkit. The session feeds it straight, past the page. |
 | `rust/audio.rs` | The Opus plane: demuxed off the ring, RED-rebuilt, released in order. |
 | `rust/input.rs` | Keys, pointer and pads out as core's `InputEvent`s and gamepad snapshots. |
 | `rust/credential.rs` | The device key's protocol half: SPAKE2 role A, and the per-session signature. |
@@ -235,12 +237,14 @@ Rust owns the protocol; TypeScript owns the browser. The library owns everything
 | `src/pf-connect.ts` | Reaching a host, and checking its attestation before dialling. |
 | `src/host.ts` | The management API **through `@punktfunk/host/core`**. Effect stops at this file's edge. |
 | `src/video.ts` | `VideoDecoder` in, `VideoFrame` onto the plane. The only file that knows WebCodecs video. |
+| `src/video-samsung.ts` | The page's half of Samsung's player: the `<video>` under a see-through page. Chosen on a TV whose toolkit has it. |
 | `src/video-surface.ts` | The video plane, WebGL2. |
 | `src/video-surface-webgpu.ts` | The same seam on WebGPU — `importExternalTexture`, and the only HDR route either engine ships. |
 | `src/audio.ts` | `AudioDecoder` in, an `AudioWorklet` out. Suspended until a gesture, because a browser will not play sound unasked. |
 | `src/input.ts` | The only file that reads a `KeyboardEvent`, a `PointerEvent` or `navigator.getGamepads()`. |
 | `src/settings.ts` | What this browser prefers, in `localStorage` beside the known hosts. |
 | `src/pf-glue.ts` | Emscripten `--js-library`. **The only file that names a browser or GL object.** |
+| `vendor/samsung/` | Samsung's `--js-library` glue for that player, ported to this Emscripten by `port.py`, under its own licence. |
 | `src/emscripten.d.ts` | The wasm exports and the `--js-library` scope, typed once. |
 | `build.rs` | Names the glue to cargo, which does not track a `--js-library` input. |
 
@@ -404,3 +408,6 @@ Punktfunk, at your option — `SPDX-License-Identifier: MIT OR Apache-2.0`.
 The built app carries Noto Sans CJK under the
 [SIL Open Font License 1.1](https://openfontlicense.org); the licence ships beside the fonts as
 `fonts/cjk-<version>/LICENSE`.
+
+Samsung's TV player glue in `packages/stream/vendor/samsung/` is Samsung's, under the MIT or NCSA
+licence beside it.

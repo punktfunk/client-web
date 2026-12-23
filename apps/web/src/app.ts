@@ -50,6 +50,7 @@ import {
   settings,
   type Shortcuts,
   statusOf,
+  type StreamOptions,
   type UnlockForm,
   unlockForm,
   unlockNeed,
@@ -1339,7 +1340,7 @@ class App {
       if (!this.prefs.resizeStream || this.prefs.width !== 0) return;
       const now = this.engine.current;
       if (now.kind !== "streaming") return;
-      const [width, height] = size(this.uiCanvas);
+      const [width, height] = this.automaticSize();
       if (width === now.stats.width && height === now.stats.height) return;
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => {
@@ -1347,7 +1348,7 @@ class App {
         // the session may have ended while the timer ran.
         const then = this.engine.current;
         if (then.kind !== "streaming") return;
-        const [w, h] = size(this.uiCanvas);
+        const [w, h] = this.automaticSize();
         if (w === then.stats.width && h === then.stats.height) return;
         this.engine.reconfigure(w, h, this.prefs.fps);
       }, RESIZE_DEBOUNCE_MS);
@@ -1604,12 +1605,18 @@ class App {
     void this.engine.connect(this.targetOf(origin));
   }
 
+  /** The stream size for this window when the person picked none. */
+  private automaticSize(): [number, number] {
+    return this.engine.automaticSize(...size(this.uiCanvas));
+  }
+
   /** The desktop stream the settings and the window ask for. */
-  private streamOptions(): { width: number; height: number; fps: number; bitrateKbps: number } {
-    const [fit, fitHeight] = size(this.uiCanvas);
+  private streamOptions(): StreamOptions {
+    const [fit, fitHeight] = this.automaticSize();
     return {
       width: this.prefs.width || fit,
       height: this.prefs.height || fitHeight,
+      ...(this.prefs.width || this.prefs.height ? {} : { page: size(this.uiCanvas) }),
       fps: this.prefs.fps,
       bitrateKbps: this.prefs.bitrateKbps,
     };

@@ -39,6 +39,8 @@ mod audio;
 mod credential;
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod ecdsa;
+#[cfg(target_family = "wasm")]
+mod emss;
 // Only the session drives it; on the host it compiles for its tests.
 #[cfg(target_family = "wasm")]
 mod host;
@@ -46,6 +48,8 @@ mod host;
 mod input;
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod keyframe;
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod player;
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod recovery;
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
