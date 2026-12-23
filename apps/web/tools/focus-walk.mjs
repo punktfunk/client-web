@@ -6,7 +6,8 @@
 // up in the page moves, picks and goes back. Recovery: an element that leaves hands focus to its
 // neighbour. Mouse: moving and clicking never focuses anything. Typing: in the TV form arrows pass
 // over a text field, OK opens it, and Done or Back hands it back. Leaving: a page opened from disk is
-// a packaged one, and Back on its navigation asks whether to leave.
+// a packaged one, and Back on its navigation asks whether to leave. Hints: the TV form's bottom row
+// follows the focus and what steers.
 // A control that no arrow reaches, or a Back that does something else, fails the run.
 //
 //   npm run build-storybook -w punktfunk-web
@@ -379,6 +380,44 @@ async function main() {
     page = await open({ story: "home", form: "tv" });
     for (let n = 0; n < 3; n++) await press(page, "Escape");
     is(await at(page), "no question, Hosts", "Back three times in a browser");
+    await page.close();
+  });
+
+  await attempt("hints", async () => {
+    const row = (page) =>
+      page.evaluate(() => {
+        const el = document.querySelector("main + div");
+        if (!el || !el.checkVisibility({ visibilityProperty: true })) return "none";
+        return [...el.children].map((hint) => (hint.firstChild.innerText || hint.querySelector("svg").classList[1]) + " " + hint.lastChild.textContent).join(", ");
+      });
+    const is = (got, want, line) => say(got === want, `hints: ${line} → ${got}`);
+    let page = await open({ story: "home", form: "tv" });
+    is(await row(page), "OK Connect, lucide-corner-down-left Back", "a host's card");
+    await press(page, "Escape");
+    is(await row(page), "OK Select", "the navigation in a browser");
+    await page.evaluate(() => walk.plug());
+    await page.evaluate(() => walk.hold(15, true));
+    await page.waitForTimeout(100);
+    await page.evaluate(() => walk.hold(15, false));
+    await page.waitForTimeout(100);
+    is(await row(page), "A Connect, B Back", "a controller");
+    await page.mouse.move(700, 600);
+    await page.mouse.move(720, 620);
+    is(await row(page), "none", "a mouse");
+    await page.close();
+
+    page = await open({ story: "home", form: "tv", packaged: true });
+    await press(page, "Escape");
+    is(await row(page), "OK Select, lucide-corner-down-left Quit", "the navigation in the app");
+    await page.close();
+
+    page = await open({ story: "pair", form: "tv" });
+    is(await row(page), "OK Type, lucide-corner-down-left Back", "a closed field");
+    await page.close();
+
+    page = await open({ story: "home" });
+    await press(page, "ArrowDown");
+    is(await row(page), "none", "at a desk");
     await page.close();
   });
 

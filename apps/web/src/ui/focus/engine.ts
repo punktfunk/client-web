@@ -15,9 +15,10 @@
 //   data-focus-hold    while present, the controller is not the page's (a shortcut is recorded)
 //
 // `data-steer` on <html> says what is steering: `focus` after a key or a controller, `pointer`
-// after a mouse or a finger. Focus only moves by itself while it is `focus`.
+// after a mouse or a finger. Focus only moves by itself while it is `focus`. `data-pad` beside it is
+// the kind of the controller that pressed last, and is absent once a key or a remote does.
 
-import { tvBack } from "@punktfunk/stream";
+import { padKind, tvBack } from "@punktfunk/stream";
 import type { Actions, Screen } from "../types.ts";
 import { backAtRoot, backFrom } from "./back.ts";
 import { around, aside, type Box, closest, type Direction, nearest } from "./nearest.ts";
@@ -194,6 +195,8 @@ export function installFocus(screen: () => Screen, actions: () => Actions, leave
   /** Before the components: an arrow that would be swallowed by the control it should leave. */
   const onKeyFirst = (e: KeyboardEvent) => {
     if (theGames(e.target)) return;
+    // A controller's keys are the page's own events.
+    if (e.isTrusted) delete root.dataset["pad"];
     // What the key is about to remove is measured while it is still there.
     remember();
     const dir = ARROWS[e.key];
@@ -254,6 +257,8 @@ export function installFocus(screen: () => Screen, actions: () => Actions, leave
     if (!down) return void send("keyup", key);
     const shown = steering();
     steer("focus");
+    const pad = navigator.getGamepads().find((g) => g?.mapping === "standard" && (g.buttons.some((b) => b.pressed) || g.axes.some((a) => Math.abs(a) > 0.4)));
+    if (pad) root.dataset["pad"] = padKind(pad.id);
     if (key !== "Enter") return void send("keydown", key, repeat);
     const stops = reach();
     const at = document.activeElement as HTMLElement | null;

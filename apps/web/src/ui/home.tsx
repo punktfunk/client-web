@@ -175,6 +175,7 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
           onClick={() => (asleep ? actions.wake(host.origin) : actions.streamDesktop(host.origin))}
           aria-label={`${asleep ? m.browser_hostcard_wake_a11y({ host: label }) : m.browser_hostcard_stream_a11y({ host: label })}, ${line}`}
           title={host.plane ?? bare(host.origin)}
+          data-ok={asleep ? m.hostcard_wake() : m.common_connect()}
         >
           <span className="flex min-w-0 items-center gap-3 pr-9 pointer-coarse:pr-11">
             <span className={cn("grid size-11 shrink-0 place-items-center", TILE[tile])} style={{ borderRadius: TILE_RADIUS }}>

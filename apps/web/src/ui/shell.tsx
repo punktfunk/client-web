@@ -27,6 +27,7 @@ import { applyForm, type Form, FormContext, formOf } from "./form.ts";
 import { installFocus } from "./focus/engine.ts";
 import { Frame } from "./frame.tsx";
 import { Home } from "./home.tsx";
+import { Hints } from "./hints.tsx";
 import { Hud } from "./hud.tsx";
 import { Library } from "./library.tsx";
 import { SettingsDialog, SettingsPage } from "./settings.tsx";
@@ -148,7 +149,7 @@ export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actio
       <div className="fixed inset-0 z-2" data-screen={kind} data-focus-scope>
         <div className="pf-aurora" aria-hidden="true" />
         <Announce screen={screen} />
-        <Frame tab={tabOf(screen)} host={kind === "library" ? screen.host : undefined} actions={actions}>
+        <Frame tab={tabOf(screen)} host={kind === "library" ? screen.host : undefined} actions={actions} foot={<Hints screen={screen} />}>
           {/* A new page fades in; the old one does not wait to fade out first. The page is the
               root of its own cascade, as the console's `<Section>` is: the cards on it arrive
               one after another, from the moment the page does. */}

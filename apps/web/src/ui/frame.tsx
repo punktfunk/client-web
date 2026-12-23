@@ -45,12 +45,15 @@ export function Frame({
   tab,
   host,
   actions,
+  foot,
   children,
 }: {
   tab: Tab;
   /** The host the library belongs to, under the Library entry. */
   host?: string | undefined;
   actions: Actions;
+  /** Stays under the page while it scrolls. */
+  foot?: ReactNode;
   children: ReactNode;
 }): JSX.Element {
   return (
@@ -97,6 +100,7 @@ export function Frame({
         <main className="min-w-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-20 pb-20 sm:scroll-pb-0 sm:pb-0" data-focus-group="page">
           {children}
         </main>
+        {foot}
       </div>
 
       <motion.nav
