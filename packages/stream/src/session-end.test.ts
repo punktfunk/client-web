@@ -1,7 +1,6 @@
 // `session-end-vectors.json` is punktfunk's `clients/shared/session-end-vectors.json` at
 // 54c09c3544cb5f8a834b14e7689d057895adebad, copied verbatim; core, Swift and Kotlin replay the
-// same file. Only `redial_cases` run here: the page reads a session's end from its close code
-// alone, and no code core reads as a lost link carries a typed close.
+// same file. `redial_cases` run here, `class_cases` in `session-close.test.ts`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

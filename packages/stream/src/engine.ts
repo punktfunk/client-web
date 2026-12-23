@@ -34,6 +34,7 @@ import { WtCarrier } from "./carrier/wt.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { passFor, TooMany } from "./pass.ts";
 import { hostSaid, hostWord, words } from "./words.ts";
+import { ended, NEVER_OPENED, sessionEnd } from "./session-close.ts";
 import { Redial } from "./session-end.ts";
 
 export type { AudioSnapshot, AudioState } from "./audio.ts";
@@ -61,10 +62,6 @@ const PAIR_REFUSED = new Set([
   "superseded",
   "wire-version",
 ]);
-/** A carrier that never opened: no host was heard at all. */
-const NEVER_OPENED = -2;
-/** A close core reads as a lost link: the carrier failing, or a path too small for the stream. */
-const lostLink = (code: number, token: string): boolean => code < 0 || token === "path-shrank";
 /** WebTransport, or a WebSocket through the page server's bridge. */
 type CarrierKind = "wt" | "ws";
 /** The carrier that last opened for each origin, for the page's lifetime: a reconnect or a door's
@@ -1424,10 +1421,9 @@ export class Engine {
    * The host is closing, or has. Reaches here twice for one close — `Refused` on the control
    * plane first, then the transport's own close — and the first one settles the state: the
    * second finds it already in a terminal kind and leaves it. The close is read by core's token
-   * for its code. A pairing ends in its ceremony's verdict, else refused. A request for access
-   * ends refused unless the host said `Pending` first. A lost link on a stream, or on its redial,
-   * dials the stream again while the redial budget lasts, and ends as lost after. Any other stream
-   * ends in the host's sentence, else core's for the token, else as closed. A dial that never
+   * for its code, and `sessionEnd` says what it means for a stream; a lost one is dialed again
+   * while the redial budget lasts. A pairing ends in its ceremony's verdict, else refused. A
+   * request for access ends refused unless the host said `Pending` first. A dial that never
    * opened names the port to check, or the page's server for the bridge. A close in `idle` is
    * this engine's own `disconnect`.
    */
@@ -1442,12 +1438,14 @@ export class Engine {
     // The host's sentence, else core's message for the token: the host sends most codes alone.
     const said = heard || (token ? hostWord(`reject_${token.replaceAll("-", "_")}`, null, "") : "");
     if (code === NEVER_OPENED && this.fallback) return this.fallback();
-    if (lostLink(code, token) && (s.kind === "streaming" || (s.kind === "starting" && s.lost))) {
+    const streamed = s.kind === "streaming" || (s.kind === "starting" && !!s.lost);
+    const end = sessionEnd({ code, token, said, streamed, host: this.host });
+    if (end.kind === "lost") {
       if (this.redialLost()) return;
       this.stopSession();
       return this.set({ kind: "error", origin, message: words.ended_lost() });
     }
-    if (code === NEVER_OPENED) {
+    if (end.kind === "unopened") {
       this.stopSession();
       return this.set({
         kind: "error",
@@ -1499,25 +1497,16 @@ export class Engine {
     }
     // The management API still answers, so the prompt's dial needs no new connect. Only the
     // host's own sentence goes with it: without one, the prompt asks for the password.
-    if (token === "profile-locked" && this.host) {
+    if (end.kind === "locked") {
       this.stopSession();
       this.pendingStream = null;
-      return this.set({ kind: "profile-locked", origin, host: this.host, ...(heard ? { said: heard } : {}) });
+      return this.set({ kind: "profile-locked", origin, host: end.host, ...(heard ? { said: heard } : {}) });
     }
-    if (token === "denied") {
-      this.set({ kind: "forgotten", origin });
-      return;
-    }
+    if (end.kind === "denied") return this.set({ kind: "forgotten", origin });
     // The code goes to the log a player sends, never to the screen.
     if (!said) console.warn("punktfunk: session closed", code);
-    const message =
-      token === "host-power"
-        ? words.reject_host_power()
-        : token === "access-expired"
-          ? words.reject_access_expired()
-          : said || ended(code);
     this.stopSession();
-    this.set({ kind: "error", origin, message });
+    this.set({ kind: "error", origin, message: end.message });
   }
 
   /** Core's token for close `code` (`punktfunk_core::reject`), empty for a code core does not
@@ -1813,9 +1802,6 @@ async function readPlane(url: string, hash: string): Promise<pf.Plane | null> {
     tunnel.close();
   }
 }
-
-/** A connection that ended with no words: lost on the way, or closed by the host. */
-const ended = (code: number): string => (code < 0 ? words.ended_lost() : words.ended_closed());
 
 /** The Keyboard Lock API, where the browser has it (Chromium). */
 const keyboardLock = (): { lock?: () => Promise<void>; unlock?: () => void } | undefined =>
