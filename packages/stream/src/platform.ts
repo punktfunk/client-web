@@ -16,6 +16,7 @@ interface TizenGlobals {
       getRealModel?(): string;
       getFirmware?(): string;
       getVersion?(): string;
+      isUdPanelSupported?(): boolean;
     };
   };
 }
@@ -59,6 +60,11 @@ function tizenCall<T>(f: () => T | undefined): T | undefined {
 export function tizenModel(): string | undefined {
   const info = globals().webapis?.productinfo;
   return tizenCall(() => info?.getRealModel?.() || info?.getModel?.()) || undefined;
+}
+
+/** Whether a Samsung set's panel is UHD-class. Its page never is: it reports a smaller screen. */
+export function tizenUhd(): boolean {
+  return tizenCall(() => globals().webapis?.productinfo?.isUdPanelSupported?.()) === true;
 }
 
 /** What a log needs to know about the set: model, Tizen version, firmware, and the Chromium

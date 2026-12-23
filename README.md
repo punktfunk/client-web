@@ -226,7 +226,7 @@ Rust owns the protocol; TypeScript owns the browser. The library owns everything
 | `rust/host.rs` | Skia `DirectContext` over the canvas, the `Console`, the exported `pf_*` calls. |
 | `rust/transport.rs` | The datagram ring and `punktfunk_core`'s `Transport` over it. |
 | `rust/session.rs` | The handshake state machine and the pump that turns datagrams into access units. |
-| `rust/player.rs` | Samsung's TV player as a state machine: its order of calls, its packets, when it is rebuilt. |
+| `rust/player.rs` | Samsung's TV player as a state machine: what a set is asked at start-up, its order of calls, its packets, when it is rebuilt. |
 | `rust/emss.rs` | The calls into Samsung's toolkit. The session feeds it straight, past the page. |
 | `rust/audio.rs` | The Opus plane: demuxed off the ring, RED-rebuilt, released in order. |
 | `rust/input.rs` | Keys, pointer and pads out as core's `InputEvent`s and gamepad snapshots. |

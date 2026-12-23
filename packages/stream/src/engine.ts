@@ -19,7 +19,7 @@ import type { PunktfunkModule } from "./emscripten.ts";
 import { DeviceRefused, fingerprintOf, Host, type LibraryEntry, VersionSkew } from "./host.ts";
 import * as pf from "./pf-connect.ts";
 import { type Decodable, decodableCodecs, decodeSupported, hdrDisplay, planeBackend, VideoPipe, type VideoSink, webgpuUsable } from "./video.ts";
-import { SAMSUNG_CODECS, samsungPlayer, SamsungVideo } from "./video-samsung.ts";
+import { askSamsung, samsungPlayer, SamsungVideo } from "./video-samsung.ts";
 import { InputPipe, padByte, playRumble } from "./input.ts";
 import { type Action, type Device, resolve, Shortcuts } from "./shortcuts.ts";
 import { AudioPipe, type AudioSnapshot, opusHead, playableChannels } from "./audio.ts";
@@ -443,7 +443,8 @@ export class Engine {
     if (!isSecureContext) {
       throw new Error(words.browser_needs_https());
     }
-    const [mod, codecs, channels, gpu] = await Promise.all([loadModule(), player ? SAMSUNG_CODECS : decodableCodecs(), playableChannels(), webgpuUsable()]);
+    const loading = loadModule();
+    const [mod, codecs, channels, gpu] = await Promise.all([loading, player ? loading.then(askSamsung) : decodableCodecs(), playableChannels(), webgpuUsable()]);
     return new Engine(mod, opts, codecs, channels, gpu);
   }
 
@@ -733,6 +734,14 @@ export class Engine {
     }
   }
 
+  /** The stream size when the person picked none, for a page this large in device pixels: the
+   *  page's own, or on a TV what its player takes for the panel behind it. Even, as hosts ask. */
+  automaticSize(width: number, height: number): [number, number] {
+    const [num, den] = this.codecs.scale ?? [1, 1];
+    const side = (px: number) => Math.floor((px * num) / den) & ~1;
+    return [side(width), side(height)];
+  }
+
   /**
    * What the next `Hello` offers: this browser's codecs less those it refused, the player's pick
    * first, and HDR unless `sdr`. HDR is asked per stream: the window may have moved to another
@@ -742,7 +751,9 @@ export class Engine {
   private offer(sdr: boolean): void {
     const backend = planeBackend(this.opts.videoCanvas, this.tunable.videoBackend);
     const hdr = !sdr && this.tunable.hdr && this.codecs.tenBit && hdrDisplay(backend, this.gpu);
-    this.mod._pf_session_codecs?.(this.codecs.mask & ~this.refused, hdr ? 1 : 0, CODEC_BIT[this.tunable.codec]);
+    // A browser converts a 10-bit SDR picture to 8 bits on its plane. A TV's player shows it.
+    const depth = hdr ? 1 : this.codecs.tenBit && samsungPlayer() ? 2 : 0;
+    this.mod._pf_session_codecs?.(this.codecs.mask & ~this.refused, depth, CODEC_BIT[this.tunable.codec]);
   }
 
   /** The same stream again on a fresh connection, offering what `offer` allows now. The title

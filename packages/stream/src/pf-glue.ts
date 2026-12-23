@@ -350,6 +350,10 @@ mergeInto(LibraryManager.library, {
     if (Module.__pfPlayer) Module.__pfPlayer.detach();
   },
 
+  pf_player_answered: function (codecs: number, tenBit: number, num: number, den: number): void {
+    if (Module.__pfPlayer) Module.__pfPlayer.answered(codecs, tenBit !== 0, num, den);
+  },
+
   pf_player_failed: function (codec: number): void {
     // After the pump returns, as `pf_refused`: the engine tears the session down in answer.
     queueMicrotask(function () {

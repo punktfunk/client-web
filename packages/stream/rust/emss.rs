@@ -5,7 +5,7 @@
 //! session is borrowed, inside the call that caused it, so nothing here calls into the session
 //! from one; the pump reads what it left ([`tick`]).
 
-use crate::player::{Call, Decoding, Event, Format, Player, Step, REST};
+use crate::player::{Call, Decoding, Event, Format, Player, Questions, Step, REST};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::ptr::{null, null_mut};
@@ -65,6 +65,7 @@ unsafe extern "C" {
         done: OnTrack,
         user: *mut c_void,
     ) -> c_int;
+    fn EMSSRemoveTrack(source: c_int, track: c_int) -> c_int;
     fn EMSSOpen(source: c_int, done: OnCode, user: *mut c_void) -> c_int;
     fn EMSSClose(source: c_int, done: OnCode, user: *mut c_void) -> c_int;
     fn EMSSSetOnError(source: c_int, f: OnError, user: *mut c_void) -> c_int;
@@ -87,6 +88,7 @@ unsafe extern "C" {
     fn mediaElementSetOnError(element: c_int, f: OnError, user: *mut c_void) -> c_int;
     fn mediaElementPlay(element: c_int, done: OnCode, user: *mut c_void) -> c_int;
     fn mediaElementRemove(element: c_int) -> c_int;
+    fn TizenTVWasm_IsApiFeatureSupported(api: *const c_char, feature: *const c_char) -> c_int;
     fn free(p: *mut c_void);
 
     /// The page puts a fresh `<video>` with the id [`ELEMENT`] in its document.
@@ -95,6 +97,8 @@ unsafe extern "C" {
     fn pf_player_detach();
     /// The TV cannot show this `CODEC_*` bit. The page hears it once the caller has returned.
     fn pf_player_failed(codec: u32);
+    /// What the TV takes ([`crate::player::Answers`]), the scale as `num / den`.
+    fn pf_player_answered(codecs: u32, ten_bit: u32, num: u32, den: u32);
 }
 
 /// The id the page gives the player's `<video>`.
@@ -114,6 +118,8 @@ struct Sink {
     /// The page shows video through Samsung's player.
     on: bool,
     player: Option<Player>,
+    /// The start-up questions, while they are asked. The built player is never opened then.
+    asking: Option<Questions>,
     built: Option<Built>,
     /// Counts built players. Each callback carries its player's number, so one that arrives after
     /// its player was destroyed is told apart.
@@ -132,7 +138,86 @@ fn with<T>(f: impl FnOnce(&mut Sink) -> T) -> T {
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_player_on(on: i32) {
     destroy();
-    with(|s| (s.on, s.player) = (on != 0, None));
+    with(|s| (s.on, s.player, s.asking) = (on != 0, None, None));
+}
+
+/// Ask the TV what it takes, for a page of `width` by `height` device pixels, `uhd` when the panel
+/// has more. [`pf_player_answered`] hears it. `0` when this toolkit does not check a track before
+/// it plays, so a yes would say nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_player_ask(width: u32, height: u32, uhd: i32) -> i32 {
+    let (api, feature) = (c"ElementaryMediaStreamSource", c"config-validation");
+    // SAFETY: the glue reads two strings that outlive the call.
+    if unsafe { TizenTVWasm_IsApiFeatureSupported(api.as_ptr(), feature.as_ptr()) } == 0 {
+        return 0;
+    }
+    pf_player_on(0);
+    with(|s| s.asking = Some(Questions::new((width, height), uhd != 0)));
+    build();
+    1
+}
+
+/// Put the next question to source `number`, and the next while the answer comes at once. After
+/// the last the source is destroyed and the page told.
+fn ask(number: usize) {
+    while let Some((source, question)) = with(|s| {
+        let q = s.asking.as_ref().filter(|_| s.number == number)?;
+        Some((s.built.as_ref()?.source, q.next()))
+    }) {
+        let Some(format) = question else {
+            destroy();
+            if let Some(a) = with(|s| s.asking.take()).map(|q| q.answers()) {
+                println!("punktfunk-web: player: {a:?}");
+                let (num, den) = a.scale;
+                // SAFETY: plain integers to a JavaScript function that keeps none of them.
+                unsafe {
+                    pf_player_answered(u32::from(a.codecs), u32::from(a.ten_bit), num, den);
+                }
+            }
+            return;
+        };
+        if add_track(source, &format, number) == 0 {
+            return; // `on_track` has the answer.
+        }
+        with(|s| s.asking.as_mut().map(|q| q.answer(false)));
+    }
+}
+
+/// The answer to the question source `number` was asked: `track` when it takes the format.
+fn answered(number: usize, track: Option<c_int>) {
+    let Some(source) = with(|s| {
+        let q = s.asking.as_mut().filter(|_| s.number == number)?;
+        q.answer(track.is_some());
+        Some(s.built.as_ref()?.source)
+    }) else {
+        return;
+    };
+    // A source holds one video track.
+    // SAFETY: plain integers, the handles the toolkit just gave.
+    if track.is_some_and(|t| unsafe { EMSSRemoveTrack(source, t) } != 0) {
+        destroy();
+        return build(); // Asks the rest once it reports closed.
+    }
+    ask(number);
+}
+
+/// Add a track for `format` to `source`. [`on_track`] hears the outcome, unless this says no.
+fn add_track(source: c_int, format: &Format, number: usize) -> c_int {
+    let mime = CString::new(format.mime().unwrap_or_default()).unwrap_or_default();
+    println!("punktfunk-web: player {number}: {format:?} as {mime:?}");
+    let config = VideoTrack {
+        mime: mime.as_ptr(),
+        extradata_len: 0,
+        extradata: null(),
+        decoding: HARDWARE,
+        width: format.width,
+        height: format.height,
+        fps_num: format.hz,
+        fps_den: 1,
+    };
+    // SAFETY: the glue copies the configuration out before it returns, and `mime` outlives the
+    // call.
+    unsafe { EMSSAddVideoTrackAsync(source, &config, on_track, number as *mut c_void) }
 }
 
 /// Whether access units go to the player rather than to the page.
@@ -254,23 +339,7 @@ fn event(number: usize, event: Event) {
     };
     let user = number as *mut c_void;
     let code = match call {
-        // SAFETY: the glue copies the configuration out before it returns, and `mime` outlives
-        // the call.
-        (Call::AddTrack, source, _, format) => unsafe {
-            let mime = CString::new(format.mime().unwrap_or_default()).unwrap_or_default();
-            println!("punktfunk-web: player {number}: {format:?} as {mime:?}");
-            let config = VideoTrack {
-                mime: mime.as_ptr(),
-                extradata_len: 0,
-                extradata: null(),
-                decoding: HARDWARE,
-                width: format.width,
-                height: format.height,
-                fps_num: format.hz,
-                fps_den: 1,
-            };
-            EMSSAddVideoTrackAsync(source, &config, on_track, user)
-        },
+        (Call::AddTrack, source, _, format) => add_track(source, &format, number),
         // SAFETY: plain integers and a static callback.
         (Call::Open, source, ..) => unsafe { EMSSOpen(source, on_done, user) },
         // SAFETY: as above.
@@ -287,6 +356,9 @@ fn event(number: usize, event: Event) {
 }
 
 extern "C" fn on_source_closed(user: *mut c_void) {
+    if with(|s| s.asking.is_some()) {
+        return ask(user as usize);
+    }
     event(user as usize, Event::SourceClosed);
 }
 extern "C" fn on_open_pending(user: *mut c_void) {
@@ -294,6 +366,9 @@ extern "C" fn on_open_pending(user: *mut c_void) {
 }
 extern "C" fn on_track(code: c_int, track: c_int, user: *mut c_void) {
     let number = user as usize;
+    if with(|s| s.asking.is_some()) {
+        return answered(number, (code == 0).then_some(track));
+    }
     let current = with(|s| match s.built.as_mut() {
         Some(b) if s.number == number => {
             b.track = (code == 0).then_some(track);

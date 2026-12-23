@@ -6,21 +6,62 @@
 // plays. The canvas stays where it is: it takes the pointer, and the page is measured by it.
 
 import type { PunktfunkModule } from "./emscripten.ts";
-import { tizen } from "./platform.ts";
+import { tizen, tizenUhd } from "./platform.ts";
 import { CODEC_H264, CODEC_HEVC, type Decodable, type VideoSink, type VideoStats } from "./video.ts";
 
 /** The id `rust/emss.rs` finds the `<video>` by. */
 const ELEMENT_ID = "pf-player";
 
-/** What the player is offered for: 8-bit H.264 and HEVC. The set's `isConfigSupported` says yes
- *  to every codec, so it is not asked. */
-export const SAMSUNG_CODECS: Decodable = { mask: CODEC_H264 | CODEC_HEVC, tenBit: false };
+/** The offer of a set that can't say what it takes without playing it. */
+const UNASKED: Decodable = { mask: CODEC_H264 | CODEC_HEVC, tenBit: false };
+
+/** How long a set may take to say. The page waits for it before it shows anything. */
+const ANSWER_MS = 5000;
 
 /** Whether this page has Samsung's player: a Tizen set whose toolkit carries it. */
 export function samsungPlayer(): boolean {
   if (!tizen()) return false;
   const toolkit = (globalThis as { tizentvwasm?: { ElementaryMediaStreamSource?: unknown } }).tizentvwasm;
   return typeof toolkit?.ElementaryMediaStreamSource === "function";
+}
+
+/** Take a player's `<video>` off its source and out of the page. */
+function detach(video: HTMLVideoElement): void {
+  video.removeAttribute("src");
+  video.load();
+  video.remove();
+}
+
+/** What the player takes, asked of the player itself on an element nobody sees: codecs, bit depth
+ *  and, on a UHD panel, how much larger than the page. */
+export async function askSamsung(mod: PunktfunkModule): Promise<Decodable> {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let video: HTMLVideoElement | null = null;
+  let late: ReturnType<typeof setTimeout> | undefined;
+  const answer = await new Promise<Decodable>((resolve) => {
+    mod.__pfPlayer = {
+      element: () => {
+        video = document.createElement("video");
+        video.id = ELEMENT_ID;
+        video.style.cssText = "position:absolute;visibility:hidden";
+        document.body.append(video);
+      },
+      detach: () => {
+        if (video) detach(video);
+        video = null;
+      },
+      failed: () => {},
+      answered: (mask, tenBit, num, den) => resolve(mask ? { mask, tenBit, scale: [num, den] } : UNASKED),
+    };
+    late = setTimeout(() => resolve(UNASKED), ANSWER_MS);
+    const [width, height] = [window.innerWidth * dpr, window.innerHeight * dpr];
+    if (!mod._pf_player_ask?.(width, height, tizenUhd() ? 1 : 0)) resolve(UNASKED);
+  });
+  clearTimeout(late);
+  // Destroys a player that never answered.
+  mod._pf_player_on?.(0);
+  delete mod.__pfPlayer;
+  return answer;
 }
 
 export class SamsungVideo implements VideoSink {
@@ -48,6 +89,7 @@ export class SamsungVideo implements VideoSink {
       element: () => this.element(),
       detach: () => this.detach(),
       failed: (codec) => this.onUndecodable(codec),
+      answered: () => {},
     };
     this.mod._pf_player_on?.(1);
   }
@@ -73,9 +115,7 @@ export class SamsungVideo implements VideoSink {
     const video = this.video;
     if (!video) return;
     this.video = null;
-    video.removeAttribute("src");
-    video.load();
-    video.remove();
+    detach(video);
   }
 
   /** Make the page see-through over the video layer. Opacity, not `hidden`: a hidden canvas gets
@@ -91,7 +131,7 @@ export class SamsungVideo implements VideoSink {
   /** The player paces its own pictures. */
   present(): void {}
 
-  /** 8-bit SDR is all this player is offered for. */
+  /** SDR is all this player is offered for. */
   setDynamicRange(): void {}
 
   snapshot(): VideoStats {

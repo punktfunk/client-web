@@ -358,7 +358,8 @@ thread_local! {
     /// What this browser decodes, and whether it can show HDR10, as the next `Hello` offers them.
     /// The page's to say, not one session's, so a reset leaves them.
     static CODECS: std::cell::Cell<u8> = const { std::cell::Cell::new(punktfunk_core::quic::CODEC_H264) };
-    static HDR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The 10-bit bits of `Hello::video_caps`.
+    static DEPTH_CAPS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// The codec the person picked, or `None` for the host's own order.
     static PREFERRED: std::cell::Cell<Option<Codec>> = const { std::cell::Cell::new(None) };
     /// The page asks for a profile's PIN or password, so `Hello` offers the unlock.
@@ -409,18 +410,25 @@ pub extern "C" fn pf_session_pending() -> u32 {
 }
 
 /// The codecs this browser decodes (`CODEC_*` bits), from the page's `isConfigSupported` probe
-/// less those it failed to decode, whether it presents BT.2020 PQ, and the one codec bit to ask
-/// for first (`0`: the host's order). An empty mask offers H.264: the host reads `0` as an old
-/// HEVC-only client. A preference that is not one codec this browser decodes is dropped.
+/// less those it failed to decode, the depth it shows (`0` 8 bits, `1` 10 bits with BT.2020 PQ,
+/// `2` 10 bits in SDR alone), and the one codec bit to ask for first (`0`: the host's order). An
+/// empty mask offers H.264: the host reads `0` as an old HEVC-only client. A preference that is
+/// not one codec this browser decodes is dropped.
 #[unsafe(no_mangle)]
-pub extern "C" fn pf_session_codecs(mask: u32, hdr: u32, preferred: u32) {
-    use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+pub extern "C" fn pf_session_codecs(mask: u32, depth: u32, preferred: u32) {
+    use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
     let offered = match mask as u8 & (CODEC_H264 | CODEC_HEVC | CODEC_AV1) {
         0 => CODEC_H264,
         m => m,
     };
     CODECS.with(|c| c.set(offered));
-    HDR.with(|h| h.set(hdr != 0));
+    DEPTH_CAPS.with(|d| {
+        d.set(match depth {
+            0 => 0,
+            1 => VIDEO_CAP_10BIT | VIDEO_CAP_HDR,
+            _ => VIDEO_CAP_10BIT,
+        });
+    });
     PREFERRED.with(|p| {
         p.set(Codec::from_bit(
             u8::try_from(preferred).unwrap_or(0) & offered,
@@ -542,11 +550,7 @@ pub unsafe extern "C" fn pf_session_hello(
             // `HOST_TIMING`: the host's own share of each frame, which the overlay reports.
             video_caps: punktfunk_core::quic::VIDEO_CAP_PROBE_SEQ
                 | punktfunk_core::quic::VIDEO_CAP_HOST_TIMING
-                | if HDR.with(std::cell::Cell::get) {
-                    punktfunk_core::quic::VIDEO_CAP_10BIT | punktfunk_core::quic::VIDEO_CAP_HDR
-                } else {
-                    0
-                },
+                | DEPTH_CAPS.with(std::cell::Cell::get),
             audio_channels: crate::audio::requested_channels(),
             // What `VideoDecoder` said it takes; H.264 always.
             video_codecs: CODECS.with(std::cell::Cell::get),

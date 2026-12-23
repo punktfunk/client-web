@@ -1,6 +1,6 @@
 //! Samsung's hardware player on a TV, as a state machine: what it waits for, what it wants done
-//! next, and which access units it takes. Pure, so it is tested off wasm; `emss.rs` makes the
-//! calls into Samsung's toolkit.
+//! next, and which access units it takes. [`Questions`] is what it is asked at start-up. Pure, so
+//! it is tested off wasm; `emss.rs` makes the calls into Samsung's toolkit.
 //!
 //! The toolkit fixes the order. A source is put on a `<video>`, reports closed, takes its track,
 //! opens, asks for playback while the open is pending, and takes packets once the track is open.
@@ -62,35 +62,158 @@ const HEVC_LEVELS: [(u32, u64, u64); 7] = [
     (186, 35_651_584, 4_278_190_080),
 ];
 
+/// AV1 levels as `(seq_level_idx, picture size, luma samples shown a second)`, Annex A.3.
+const AV1_LEVELS: [(u32, u64, u64); 12] = [
+    (0, 147_456, 4_423_680),
+    (1, 278_784, 8_363_520),
+    (4, 665_856, 19_975_680),
+    (5, 1_065_024, 31_950_720),
+    (8, 2_359_296, 70_778_880),
+    (9, 2_359_296, 141_557_760),
+    (12, 8_912_896, 267_386_880),
+    (13, 8_912_896, 534_773_760),
+    (14, 8_912_896, 1_069_547_520),
+    (16, 35_651_584, 1_069_547_520),
+    (17, 35_651_584, 2_139_095_040),
+    (18, 35_651_584, 4_278_190_080),
+];
+
 impl Format {
     /// The track's MIME type, its level the lowest listed one that holds this size and rate.
     /// `None` for a stream this player is not offered for.
     pub fn mime(&self) -> Option<String> {
-        if self.depth > 8 {
-            return None;
-        }
         let level = |rows: &[(u32, u64, u64)], area: u64| {
             let rate = area * u64::from(self.hz);
             let fits = rows.iter().find(|r| area <= r.1 && rate <= r.2);
             fits.or(rows.last()).map_or(0, |r| r.0)
         };
-        let codec = match self.codec {
-            Codec::H264 => {
+        let area = u64::from(self.width) * u64::from(self.height);
+        let codec = match (self.codec, self.depth) {
+            (Codec::H264, 8) => {
                 let blocks = |px: u32| u64::from(px.div_ceil(16));
                 let area = blocks(self.width) * blocks(self.height);
                 format!("avc1.6400{:02X}", level(&H264_LEVELS, area))
             }
-            Codec::H265 => {
-                let area = u64::from(self.width) * u64::from(self.height);
-                format!("hev1.1.6.L{}.B0", level(&HEVC_LEVELS, area))
+            (Codec::H265, 8) => format!("hev1.1.6.L{}.B0", level(&HEVC_LEVELS, area)),
+            // Main 10, which carries SDR and HDR alike.
+            (Codec::H265, 10) => format!("hev1.2.4.L{}.B0", level(&HEVC_LEVELS, area)),
+            (Codec::Av1, 8 | 10) => {
+                let level = level(&AV1_LEVELS, area);
+                format!("av01.0.{level:02}M.{:02}", self.depth)
             }
-            Codec::Av1 | Codec::PyroWave => return None,
+            _ => return None,
         };
         Some(format!("video/mp4; codecs=\"{codec}\""))
     }
 
     fn hz(&self) -> f64 {
         f64::from(self.hz.max(1))
+    }
+}
+
+/// What the player is asked for, each at 1080p60. The set's `isConfigSupported` says yes to every
+/// codec, so it is not asked.
+const CODECS: [(Codec, u8); 5] = [
+    (Codec::H264, 8),
+    (Codec::H265, 8),
+    (Codec::H265, 10),
+    (Codec::Av1, 8),
+    (Codec::Av1, 10),
+];
+
+/// How much larger than the page a stream may be, as fractions, the largest first.
+const LADDER: [(u32, u32); 4] = [(2, 1), (3, 2), (4, 3), (5, 4)];
+
+/// What the player says it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answers {
+    /// The `CODEC_*` bits it takes.
+    pub codecs: u8,
+    /// It takes 10 bits in each of them that has them, so the host may pick any.
+    pub ten_bit: bool,
+    /// The largest rung of [`LADDER`] it takes the page at, else 1.
+    pub scale: (u32, u32),
+}
+
+/// The questions put to the player once, at start-up: which codecs, then on a UHD panel how much
+/// larger than the page. A TV's page is smaller than its panel. The size is asked in the codec a
+/// host picks first: HEVC, then AV1, then H.264.
+pub struct Questions {
+    page: (u32, u32),
+    uhd: bool,
+    /// How many have been answered, and which of the codecs with yes.
+    asked: usize,
+    takes: [bool; CODECS.len()],
+    scale: Option<(u32, u32)>,
+}
+
+impl Questions {
+    /// Ask for a page of `page` device pixels.
+    pub fn new(page: (u32, u32), uhd: bool) -> Questions {
+        Questions {
+            page,
+            uhd,
+            asked: 0,
+            takes: [false; CODECS.len()],
+            scale: None,
+        }
+    }
+
+    fn takes(&self, codec: Codec, depth: u8) -> bool {
+        CODECS
+            .iter()
+            .zip(self.takes)
+            .any(|(q, yes)| yes && *q == (codec, depth))
+    }
+
+    /// What to ask next. `None` once [`Questions::answers`] is complete.
+    pub fn next(&self) -> Option<Format> {
+        if let Some(&(codec, depth)) = CODECS.get(self.asked) {
+            return Some(Format {
+                codec,
+                width: 1920,
+                height: 1080,
+                hz: 60,
+                depth,
+            });
+        }
+        if !self.uhd || self.scale.is_some() {
+            return None;
+        }
+        let codec = [Codec::H265, Codec::Av1, Codec::H264]
+            .into_iter()
+            .find(|c| self.takes(*c, 8))?;
+        let (n, d) = *LADDER.get(self.asked - CODECS.len())?;
+        // Even, as the page rounds the size it asks the host for.
+        let side = |px: u32| (px * n / d) & !1;
+        Some(Format {
+            codec,
+            width: side(self.page.0),
+            height: side(self.page.1),
+            hz: 60,
+            depth: 8,
+        })
+    }
+
+    /// Fold the answer to [`Questions::next`].
+    pub fn answer(&mut self, yes: bool) {
+        match self.takes.get_mut(self.asked) {
+            Some(takes) => *takes = yes,
+            None if yes => self.scale = LADDER.get(self.asked - CODECS.len()).copied(),
+            None => {}
+        }
+        self.asked += 1;
+    }
+
+    pub fn answers(&self) -> Answers {
+        let taken = CODECS.iter().filter(|(c, _)| self.takes(*c, 8));
+        let codecs = taken.fold(0, |mask, (c, _)| mask | c.bit());
+        let ten = |c| !self.takes(c, 8) || self.takes(c, 10);
+        Answers {
+            codecs,
+            ten_bit: codecs & !Codec::H264.bit() != 0 && ten(Codec::H265) && ten(Codec::Av1),
+            scale: self.scale.unwrap_or((1, 1)),
+        }
     }
 }
 
@@ -402,11 +525,102 @@ mod tests {
         }
     }
 
+    /// The strings a TV played, and the levels around them.
     #[test]
-    fn a_stream_this_player_is_not_offered_for_has_no_track() {
-        assert_eq!(Format { depth: 10, ..HD }.mime(), None);
-        let codec = Codec::Av1;
-        assert_eq!(Format { codec, ..HD }.mime(), None);
+    fn av1_and_ten_bits_say_so_in_the_mime() {
+        for (w, h, hz, level) in [
+            (1280, 720, 30, "05"),
+            (1280, 720, 60, "08"),
+            (1920, 1080, 60, "09"),
+            (1920, 1080, 120, "12"),
+            (3440, 1440, 60, "13"),
+            (3840, 2160, 60, "13"),
+            (3840, 2160, 120, "14"),
+        ] {
+            let want = format!("video/mp4; codecs=\"av01.0.{level}M.08\"");
+            assert_eq!(mime(Codec::Av1, w, h, hz), want, "{w}x{h}@{hz}");
+        }
+        let ten = |codec| {
+            Format {
+                codec,
+                depth: 10,
+                ..HD
+            }
+            .mime()
+        };
+        let mime = |codec: &str| Some(format!("video/mp4; codecs=\"{codec}\""));
+        assert_eq!(ten(Codec::Av1), mime("av01.0.09M.10"));
+        assert_eq!(ten(Codec::H265), mime("hev1.2.4.L123.B0"));
+        assert_eq!(ten(Codec::H264), None, "not offered");
+        assert_eq!(ten(Codec::PyroWave), None, "not offered");
+    }
+
+    /// Ask a set that takes what `takes` says, for a page of `page` on a UHD panel or not.
+    fn ask(page: (u32, u32), uhd: bool, takes: impl Fn(Format) -> bool) -> (Answers, Vec<Format>) {
+        let (mut q, mut asked) = (Questions::new(page, uhd), Vec::new());
+        while let Some(format) = q.next() {
+            asked.push(format);
+            q.answer(takes(format));
+        }
+        (q.answers(), asked)
+    }
+
+    #[test]
+    fn the_offer_is_what_the_set_takes() {
+        let (all, asked) = ask((1920, 1080), false, |_| true);
+        assert_eq!((all.codecs, all.ten_bit, all.scale), (0b111, true, (1, 1)));
+        assert_eq!(
+            asked.len(),
+            CODECS.len(),
+            "no size on a panel of the page's"
+        );
+        // AV1 at 8 bits only: a host could pick it for a 10-bit stream.
+        let (some, _) = ask((1920, 1080), false, |f| {
+            (f.codec, f.depth) != (Codec::Av1, 10)
+        });
+        assert_eq!((some.codecs, some.ten_bit), (0b111, false));
+        let (hevc, _) = ask((1920, 1080), false, |f| f.codec != Codec::Av1);
+        assert_eq!((hevc.codecs, hevc.ten_bit), (0b011, true));
+        let (h264, _) = ask((1920, 1080), false, |f| f.codec == Codec::H264);
+        assert_eq!((h264.codecs, h264.ten_bit), (0b001, false));
+        let (none, asked) = ask((1920, 1080), true, |_| false);
+        assert_eq!((none.codecs, asked.len()), (0, CODECS.len()));
+    }
+
+    /// A 21:9 monitor that takes 3440x1440 and refuses 3840x2160 and 5120x1440, and a 4K TV.
+    #[test]
+    fn the_size_is_the_largest_the_set_takes_in_the_page_s_shape() {
+        let sizes = |asked: &[Format]| -> Vec<_> {
+            let sizes = asked[CODECS.len()..].iter();
+            sizes.map(|f| (f.width, f.height)).collect()
+        };
+        let fits = |w: u32, h: u32| move |f: Format| f.width <= w && f.height <= h;
+        let (wide, asked) = ask((2520, 1080), true, fits(3440, 1440));
+        assert_eq!(wide.scale, (4, 3));
+        assert_eq!(sizes(&asked), [(5040, 2160), (3780, 1620), (3360, 1440)]);
+        assert!(asked[CODECS.len()..].iter().all(|f| f.codec == Codec::H265));
+        let (tv, asked) = ask((1920, 1080), true, fits(3840, 2160));
+        assert_eq!((tv.scale, sizes(&asked)), ((2, 1), vec![(3840, 2160)]));
+        let (small, asked) = ask((1920, 1080), true, fits(1920, 1080));
+        assert_eq!((small.scale, asked.len()), ((1, 1), 5 + LADDER.len()));
+        let (av1, asked) = ask((1920, 1080), true, |f| f.codec == Codec::Av1);
+        assert_eq!((av1.scale, asked[5].codec), ((2, 1), Codec::Av1));
+    }
+
+    /// H.264 at 120 Hz: accepted as a track, then decoded in software, on the second player too.
+    #[test]
+    fn a_rate_the_hardware_does_not_reach_gives_the_codec_up() {
+        let now = Instant::now();
+        let format = Format {
+            codec: Codec::H264,
+            hz: 120,
+            ..HD
+        };
+        let mut p = Player::new(format, now);
+        open(&mut p, now, SOFTWARE);
+        assert_eq!(p.tick(now), Some(Step::Stop));
+        open(&mut p, now + REST, SOFTWARE);
+        assert_eq!(p.tick(now + REST), Some(Step::GiveUp));
     }
 
     /// Packets start on a key frame once the track is open, one frame apart, whatever the capture

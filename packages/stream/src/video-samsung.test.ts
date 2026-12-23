@@ -8,7 +8,7 @@ import { useEnglish } from "./words.testing.ts";
 useEnglish();
 globalThis.requestAnimationFrame = () => 0;
 const { Engine } = await import("./engine.ts");
-const { samsungPlayer } = await import("./video-samsung.ts");
+const { askSamsung, samsungPlayer } = await import("./video-samsung.ts");
 
 /** Run `run` on a page with these globals. */
 function onPage(globals: Record<string, unknown>, run: () => void) {
@@ -19,6 +19,8 @@ function onPage(globals: Record<string, unknown>, run: () => void) {
     for (const key of ["window", ...Object.keys(globals)]) delete (globalThis as Record<string, unknown>)[key];
   }
 }
+type Answered = NonNullable<PunktfunkModule["__pfPlayer"]>["answered"];
+
 const toolkit = { ElementaryMediaStreamSource: class {} };
 
 /** An engine that has said `Hello`, and every player call the wasm module got. */
@@ -88,5 +90,68 @@ test("the page is see-through while the player has its element, and as before af
     assert.equal(canvas.style.opacity, "");
     assert.equal(document.body.style.background, "ground");
     assert.equal(page.mod.__pfPlayer, undefined);
+  });
+});
+
+test("the set is asked once what it takes, on an element nobody sees", async () => {
+  const calls: string[] = [];
+  const video = { style: {}, removeAttribute() {}, load() {}, remove: () => calls.push("gone") };
+  const document = { createElement: () => video, body: { append: () => calls.push("placed") } };
+  const webapis = { productinfo: { isUdPanelSupported: () => true } };
+  const page = { tizen: {}, webapis, document, window: globalThis, innerWidth: 2520, innerHeight: 1080 };
+  const ask = (answer: (say: Answered) => void, asks = 1) => {
+    const mod = {
+      _pf_player_ask: (...args: number[]) => {
+        calls.push(`ask ${args}`);
+        mod.__pfPlayer!.element();
+        answer(mod.__pfPlayer!.answered);
+        return asks;
+      },
+      _pf_player_on: (on: number) => {
+        calls.push(`on ${on}`);
+        mod.__pfPlayer!.detach();
+      },
+    } as unknown as PunktfunkModule;
+    return askSamsung(mod).then((answers) => (assert.equal(mod.__pfPlayer, undefined), answers));
+  };
+  Object.assign(globalThis, page);
+  try {
+    assert.deepEqual(await ask((say) => say(0x07, true, 4, 3)), { mask: 0x07, tenBit: true, scale: [4, 3] });
+    assert.deepEqual(calls, ["ask 2520,1080,1", "placed", "on 0", "gone"]);
+    const unasked = { mask: 0x03, tenBit: false };
+    assert.deepEqual(await ask(() => {}, 0), unasked, "a toolkit that does not check a track");
+    assert.deepEqual(await ask((say) => say(0, false, 1, 1)), unasked, "no to everything");
+  } finally {
+    for (const key of Object.keys(page)) delete (globalThis as Record<string, unknown>)[key];
+  }
+});
+
+test("an automatic size is the page's, at the scale the set takes", () => {
+  const { engine } = hello();
+  const size = (scale?: [number, number], w = 2520, h = 1080) => {
+    Object.assign(engine, { codecs: { mask: 1, tenBit: false, ...(scale ? { scale } : {}) } });
+    return (engine as unknown as { automaticSize(w: number, h: number): [number, number] }).automaticSize(w, h);
+  };
+  assert.deepEqual(size(), [2520, 1080], "a browser's is its page's");
+  assert.deepEqual(size([4, 3]), [3360, 1440]);
+  assert.deepEqual(size([2, 1], 1920, 1080), [3840, 2160]);
+  assert.deepEqual(size([5, 4], 1366, 768), [1706, 960], "even");
+});
+
+test("a codec the player gives up is replaced by the other ones, 10 bits still on offer", () => {
+  onPage({ tizen: {}, tizentvwasm: toolkit }, () => {
+    const { engine, mod } = hello();
+    const offers: number[][] = [];
+    Object.assign(mod, { _pf_session_codecs: (...args: number[]) => offers.push(args) });
+    Object.assign(engine, {
+      codecs: { mask: 0x07, tenBit: true },
+      origin: "https://host",
+      streamed: { width: 1920, height: 1080, fps: 120 },
+      state: { kind: "streaming" },
+      dialBox() {},
+      stopSession() {},
+    });
+    mod.__pfPlayer!.failed(0x01);
+    assert.deepEqual(offers, [[0x06, 2, 0]]);
   });
 });

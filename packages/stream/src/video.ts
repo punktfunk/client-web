@@ -46,6 +46,9 @@ const codecString = (codec: number, depth: number): string | undefined =>
 export interface Decodable {
   mask: number;
   tenBit: boolean;
+  /** How much larger than the page a stream is when nobody picked a size, as a fraction. Only a
+   *  Samsung set says one: its page is smaller than its panel. */
+  scale?: readonly [num: number, den: number];
 }
 
 /**
