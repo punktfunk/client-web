@@ -31,7 +31,7 @@ const DESKS: Record<string, string> = {
 for (const [name, userAgent] of Object.entries(TVS)) {
   test(`${name}: the TV form, by its own entry`, () => {
     assert.match(userAgent, TV_BROWSERS[name]!);
-    assert.equal(browser(userAgent), TV);
+    assert.deepEqual(browser(userAgent), TV);
   });
 }
 
@@ -40,20 +40,20 @@ test("every entry has a user agent here", () => {
 });
 
 for (const [name, userAgent] of Object.entries(DESKS)) {
-  test(`${name}: the desk form`, () => assert.equal(browser(userAgent), DESK));
+  test(`${name}: the desk form`, () => assert.deepEqual(browser(userAgent), DESK));
 }
 
 test("the address names a form over the device", () => {
-  assert.equal(browser(DESKS["mac"]!, "tv"), TV);
-  assert.equal(browser(TVS["samsung"]!, "web"), DESK);
-  assert.equal(formOf({ ui: "web", packaged: true, userAgent: "" }), DESK);
+  assert.deepEqual(browser(DESKS["mac"]!, "tv"), { ...TV, keyboard: "attached" });
+  assert.deepEqual(browser(TVS["samsung"]!, "web"), { ...DESK, keyboard: "onscreen" });
+  assert.deepEqual(formOf({ ui: "web", packaged: true, userAgent: "" }), { ...DESK, keyboard: "onscreen" });
 });
 
 test("the gamepad console's address leaves the form to the device", () => {
-  assert.equal(browser(DESKS["mac"]!, "console"), DESK);
-  assert.equal(browser(TVS["lg"]!, "console"), TV);
+  assert.deepEqual(browser(DESKS["mac"]!, "console"), DESK);
+  assert.deepEqual(browser(TVS["lg"]!, "console"), TV);
 });
 
 test("a packaged page is a TV's", () => {
-  assert.equal(formOf({ ui: null, packaged: true, userAgent: DESKS["linux"]! }), TV);
+  assert.deepEqual(formOf({ ui: null, packaged: true, userAgent: DESKS["linux"]! }), TV);
 });

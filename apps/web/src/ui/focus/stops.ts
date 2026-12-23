@@ -43,9 +43,9 @@ export function stopsIn(root: ParentNode): Stop[] {
     .map((el) => ({ el, box: el.getBoundingClientRect() }));
 }
 
-/** A field the caret moves in: Left and Right are its own. */
+/** A field the caret moves in: Left and Right are its own. A read-only one has no caret. */
 export function isField(el: Element | null): boolean {
-  if (!el) return false;
+  if (!el || (el as HTMLInputElement).readOnly) return false;
   if (el.tagName === "INPUT") return !isTick(el) && !["button", "submit", "reset", "range"].includes((el as HTMLInputElement).type);
   return el.tagName === "TEXTAREA" || (el as HTMLElement).isContentEditable === true;
 }

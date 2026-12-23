@@ -237,7 +237,7 @@ export function installFocus(screen: () => Screen, actions: () => Actions): () =
       const s = screen();
       if (s.kind === "streaming" && !s.menu) return;
       // The browser empties a search field on Escape. The next one goes back.
-      if (e.isTrusted && at instanceof HTMLInputElement && at.type === "search" && at.value) return;
+      if (e.isTrusted && at instanceof HTMLInputElement && at.type === "search" && at.value && !at.readOnly) return;
       if (back()) e.preventDefault();
     }
   };

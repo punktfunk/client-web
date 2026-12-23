@@ -4,7 +4,8 @@
 // stop has been tried, then compare what had focus with every enabled control on the screen. Back:
 // a fresh copy of the screen, one Back, and the action the page asked for. Controller: a pad drawn
 // up in the page moves, picks and goes back. Recovery: an element that leaves hands focus to its
-// neighbour. Mouse: moving and clicking never focuses anything.
+// neighbour. Mouse: moving and clicking never focuses anything. Typing: in the TV form arrows pass
+// over a text field, OK opens it, and Done or Back hands it back.
 // A control that no arrow reaches, or a Back that does something else, fails the run.
 //
 //   npm run build-storybook -w punktfunk-web
@@ -180,7 +181,7 @@ async function main() {
   await context.addInitScript(helpers);
   const open = async (walk) => {
     const page = await context.newPage();
-    await page.goto(`http://127.0.0.1:${port}/iframe.html?id=screens--${walk.story}&viewMode=story`, { waitUntil: "networkidle" });
+    await page.goto(`http://127.0.0.1:${port}/iframe.html?id=screens--${walk.story}&viewMode=story&globals=form:${walk.form ?? "desk"}`, { waitUntil: "networkidle" });
     await page.waitForSelector("[data-screen]");
     await page.waitForTimeout(400);
     await walk.open?.(page);
@@ -283,6 +284,54 @@ async function main() {
     await settled(page);
     const beside = await page.evaluate(() => walk.focus());
     say(!!beside && !beside.nav, `recovery: "${card?.name}" gone, focus on "${beside?.name}"`);
+    await page.close();
+  });
+
+  await attempt("typing", async () => {
+    const field = (page) =>
+      page.evaluate(() => {
+        const el = document.activeElement;
+        return el.tagName === "INPUT" ? [el.dataset.typing ?? "always", el.value].join(":") : (walk.focus()?.name ?? "nothing");
+      });
+    const type = async (page, ...keys) => {
+      for (const key of keys) await press(page, key);
+      return field(page);
+    };
+    // As Samsung's runtime sends the keys of its keyboard and its remote.
+    const sent = async (page, key, keyCode) => {
+      await page.evaluate((init) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true })), { key, keyCode });
+      await settled(page);
+      return field(page);
+    };
+    const is = (got, want, line) => say(got === want, `typing: ${line} → ${got}`);
+
+    let page = await open({ story: "home-first-run", form: "tv" });
+    is(await type(page, "a"), "closed:", "a letter on a field nobody opened");
+    is(await type(page, "Enter", "9"), "open:9", "OK, then a digit");
+    is(await sent(page, "Select", 65376), "closed:9", "Done");
+    is(await type(page, "ArrowDown"), "Connect", "an arrow leaves it");
+    is(await type(page, "ArrowUp"), "closed:9", "an arrow comes back");
+    is(await type(page, "Enter", "8"), "open:98", "OK again types at the end");
+    is(await sent(page, "XF86Back", 10009), "closed:98", "Back");
+    is((await page.evaluate(() => walk.calls())).join(), "", "nothing asked of the page");
+    await page.close();
+
+    page = await open({ story: "pair", form: "tv" });
+    await type(page, "Enter", "1", "2");
+    is(await sent(page, "Select", 65376), "closed:12", "Done on a PIN sends nothing");
+    is((await page.evaluate(() => walk.calls())).join(), "", "and asks nothing");
+    await page.close();
+
+    page = await open({ story: "home", form: "tv" });
+    await type(page, "ArrowRight", "Enter");
+    for (let n = 0; n < 12 && (await field(page)) !== "Rename"; n++) await press(page, "ArrowDown");
+    await type(page, "Enter", "Enter", "2");
+    is((await sent(page, "Select", 65376)).slice(0, 6), "Stream", "Done on a host's name, focus back on a card");
+    say((await page.evaluate(() => walk.calls())).join().endsWith('2")'), "typing: and the name is kept");
+    await page.close();
+
+    page = await open({ story: "home-first-run" });
+    is(await type(page, "9"), "always:9", "at a desk a field takes text at once");
     await page.close();
   });
 

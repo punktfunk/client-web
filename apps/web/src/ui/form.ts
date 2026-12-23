@@ -2,7 +2,7 @@
 // at arm's length. The TV form is for anything steered by a remote or a controller, read from
 // across a room and drawn by a weak GPU: a packaged TV app, or a TV's or console's browser.
 //
-// The four fields are separate because they are separate facts. CSS and components key on the
+// The fields are separate because they are separate facts. CSS and components key on the
 // field they mean (`data-paint`, `useForm().steer`), never on `name`, so one field can change
 // alone.
 
@@ -18,10 +18,14 @@ export interface Form {
   paint: "full" | "light";
   /** What steers the page first: a pointer, or keys that move the focus. */
   steer: "pointer" | "focus";
+  /** `onscreen`: the device puts its own keyboard over the page for any field that has the focus,
+   *  and that keyboard takes the arrows, so a field opens for typing only on OK. A field of its own
+   *  because steering does not say it: at a desk, arrow keys steer and the same hands type. */
+  keyboard: "attached" | "onscreen";
 }
 
-export const DESK: Form = { name: "desk", scale: "desk", paint: "full", steer: "pointer" };
-export const TV: Form = { name: "tv", scale: "couch", paint: "light", steer: "focus" };
+export const DESK: Form = { name: "desk", scale: "desk", paint: "full", steer: "pointer", keyboard: "attached" };
+export const TV: Form = { name: "tv", scale: "couch", paint: "light", steer: "focus", keyboard: "onscreen" };
 
 /** The browsers of TVs, streaming sticks and game consoles, each by a token its user agent
  *  carries. `form.test.ts` holds a real user agent for every entry. */
@@ -42,12 +46,13 @@ export const TV_BROWSERS: Readonly<Record<string, RegExp>> = {
 
 /**
  * The form for this page. `ui` is the `?ui=` of its address: `tv` and `web` name a form outright,
- * and any other value leaves it to the device. The answer is never stored.
+ * and any other value leaves it to the device. The keyboard is the device's own in either form.
+ * The answer is never stored.
  */
 export function formOf(env: { ui: string | null; packaged: boolean; userAgent: string }): Form {
-  if (env.ui === "tv") return TV;
-  if (env.ui === "web") return DESK;
-  return env.packaged || Object.values(TV_BROWSERS).some((browser) => browser.test(env.userAgent)) ? TV : DESK;
+  const device = env.packaged || Object.values(TV_BROWSERS).some((browser) => browser.test(env.userAgent)) ? TV : DESK;
+  const named = env.ui === "tv" ? TV : env.ui === "web" ? DESK : device;
+  return { ...named, keyboard: device.keyboard };
 }
 
 /**
