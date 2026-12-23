@@ -65,6 +65,9 @@ export interface Words {
   reject_host_power(): string;
   reject_access_expired(): string;
   reject_approval_timeout(): string;
+  console_ended_game_exited(): string;
+  console_ended_host_ended(): string;
+  ended_host_error(): string;
   ended_lost(): string;
   ended_closed(): string;
   ended_no_codec(p: { codec: string }): string;

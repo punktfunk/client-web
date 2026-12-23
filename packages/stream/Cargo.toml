@@ -43,6 +43,10 @@ pf-client-core = { git = "https://git.unom.io/unom/punktfunk", rev = "f4de0d4b69
 # path. Only `host.rs` names it, to build the context and wrap the canvas.
 skia-safe = { version = "0.158", features = ["gl", "textlayout"] }
 
+# The tests run off wasm, where the entry above does not apply.
+[dev-dependencies]
+serde_json = "1"
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
 

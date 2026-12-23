@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { setWords, type Words } from "./words.ts";
 
-const PARTS = ["common", "client", "browser", "host"];
+const PARTS = ["common", "client", "browser", "host", "console"];
 
 const messages = new Map<string, string>();
 for (const part of PARTS) {

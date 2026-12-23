@@ -186,7 +186,7 @@ function announce(s: Screen): string {
     case "library": return s.busy ? m.browser_announce_library_loading_a11y() : m.lib_collection_titles({ count: s.entries.length });
     case "streaming": return m.browser_announce_streaming_a11y();
     case "settings": return m.browser_announce_settings_a11y();
-    case "error": return `${s.head}. ${s.text}`;
+    case "error": return s.text ? `${s.head}. ${s.text}` : s.head;
     case "console": return "";
   }
 }

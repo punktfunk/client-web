@@ -61,6 +61,9 @@ export interface PunktfunkModule {
    *  length: `0` for a code core does not name. A token is an id, never text a person reads. */
   _pf_close_token_ptr(code: number): number;
   _pf_close_token_len(code: number): number;
+  /** Core's class for a session that close `code` ended, a `CLASS` value; below 0, a carrier that
+   *  failed with no code. */
+  _pf_close_class(code: number): number;
   /** The close a player's quit sends: the host ends the title and drops its display at once. */
   _pf_quit_close_code(): number;
   _pf_wt_ctl_open(): number;

@@ -273,7 +273,7 @@ export function LinkSheet({ screen, actions }: Props<"link">): JSX.Element {
 export function ErrorCard({ screen, actions }: Props<"error">): JSX.Element {
   return (
     <Sheet title={screen.head}>
-      <Sub>{screen.text}</Sub>
+      {screen.text && <Sub>{screen.text}</Sub>}
       <Row>
         <Button autoFocus variant="secondary" onClick={() => actions.back()}>{m.common_back()}</Button>
         {screen.retry && <Button onClick={() => actions.retry()}>{m.common_retry()}</Button>}

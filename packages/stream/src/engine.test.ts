@@ -95,6 +95,9 @@ const TOKENS: Record<number, string> = {
   0x74: "profile-locked",
   0x75: "pair-again",
 };
+/** Core's class for each close code these tests use, as `_pf_close_class` hands it over; the other
+ *  codes here have a name of their own, `rejected`. */
+const CLASSES: Record<number, number> = { [-2]: 5, [-1]: 5, 0: 3, 1: 4, 0x51: 4, 0x52: 2, 0x69: 6, 0x70: 4, 0x73: 5 };
 /** The fake heap: what `_pf_device_fingerprint_hex` leaves at the one address `_malloc` hands
  *  out, then each token, at the offset `TOKEN_AT` keeps for its code. */
 const HEAP = [...new TextEncoder().encode("4f2a91c307bed512".padEnd(64, "0"))];
@@ -112,6 +115,7 @@ function engineIn(kind: "needs-pairing" | "ready", bridge?: string, origin = ORI
     HEAPU8: Uint8Array.from(HEAP),
     _pf_close_token_ptr: (code: number) => TOKEN_AT.get(code)?.[0] ?? 0,
     _pf_close_token_len: (code: number) => TOKEN_AT.get(code)?.[1] ?? 0,
+    _pf_close_class: (code: number) => CLASSES[code] ?? 7,
     _pf_quit_close_code: () => 0x51,
     stringToNewUTF8: () => 0,
     _malloc: () => 0,
@@ -147,8 +151,8 @@ function engineIn(kind: "needs-pairing" | "ready", bridge?: string, origin = ORI
 /** The host's `Refused`, as `rust/session.rs` hands it over: its English, and the message it names. */
 const refuse = (mod: Record<string, unknown>, code: number, english: string, id = "", params = {}) =>
   (mod.__pfOnRefused as (code: number, said: string) => void)(code, JSON.stringify({ english, id, params }));
-const close = (mod: Record<string, unknown>, code: number) =>
-  (mod.__pfOnClosed as (code: number, reason: string) => void)(code, "");
+const close = (mod: Record<string, unknown>, code: number, reason = "") =>
+  (mod.__pfOnClosed as (code: number, reason: string) => void)(code, reason);
 
 test("a denied request says why, and does not read as a forgotten pairing", () => {
   const { engine, mod, calls } = engineIn("needs-pairing");
@@ -621,9 +625,17 @@ test("a path too small redials, and a redial the host leaves unanswered counts a
 
 test("a host's own close, a typed close and the player's leave are never redialed", (t: TestContext) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const ended = streaming();
-  close(ended.mod, 0);
-  assert.deepEqual(ended.engine.current, { kind: "error", origin: ORIGIN, message: english("ended_closed") });
+  // Each with the note the host puts on it for a log, which the player never reads.
+  for (const [code, note, id, clean] of [
+    [0x52, "game exited", "console_ended_game_exited", true],
+    [0, "done", "console_ended_host_ended", true],
+    [1, "error", "ended_host_error", false],
+  ] as const) {
+    const ended = streaming();
+    close(ended.mod, code, note);
+    const want = { kind: "error", origin: ORIGIN, message: english(id), ...(clean ? { clean } : {}) };
+    assert.deepEqual(ended.engine.current, want, note);
+  }
 
   const expired = streaming();
   refuse(expired.mod, 0x69, "");

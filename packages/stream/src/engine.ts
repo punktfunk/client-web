@@ -179,7 +179,9 @@ export type EngineState =
   | { kind: "streaming"; origin: string; stats: SessionStats }
   /** The host stopped accepting this browser's credential — it was unpaired there. */
   | { kind: "forgotten"; origin: string }
-  | { kind: "error"; origin?: string; message: string; skew?: boolean };
+  /** Over, with why in `message`. `clean`: the stream ended with nothing wrong, by its game's
+   *  exit or the host's own end. */
+  | { kind: "error"; origin?: string; message: string; skew?: boolean; clean?: boolean };
 
 /**
  * The options that can change between — or during — sessions, as opposed to the canvas and the
@@ -1420,8 +1422,8 @@ export class Engine {
   /**
    * The host is closing, or has. Reaches here twice for one close — `Refused` on the control
    * plane first, then the transport's own close — and the first one settles the state: the
-   * second finds it already in a terminal kind and leaves it. The close is read by core's token
-   * for its code, and `sessionEnd` says what it means for a stream; a lost one is dialed again
+   * second finds it already in a terminal kind and leaves it. Core names and classes the close by
+   * its code, and `sessionEnd` says what that means for a stream; a lost one is dialed again
    * while the redial budget lasts. A pairing ends in its ceremony's verdict, else refused. A
    * request for access ends refused unless the host said `Pending` first. A dial that never
    * opened names the port to check, or the page's server for the bridge. A close in `idle` is
@@ -1439,7 +1441,7 @@ export class Engine {
     const said = heard || (token ? hostWord(`reject_${token.replaceAll("-", "_")}`, null, "") : "");
     if (code === NEVER_OPENED && this.fallback) return this.fallback();
     const streamed = s.kind === "streaming" || (s.kind === "starting" && !!s.lost);
-    const end = sessionEnd({ code, token, said, streamed, host: this.host });
+    const end = sessionEnd({ code, cls: this.mod._pf_close_class(code), token, said, streamed, host: this.host });
     if (end.kind === "lost") {
       if (this.redialLost()) return;
       this.stopSession();
@@ -1503,10 +1505,10 @@ export class Engine {
       return this.set({ kind: "profile-locked", origin, host: end.host, ...(heard ? { said: heard } : {}) });
     }
     if (end.kind === "denied") return this.set({ kind: "forgotten", origin });
-    // The code goes to the log a player sends, never to the screen.
-    if (!said) console.warn("punktfunk: session closed", code);
+    // The code of a close with no name goes to the log a player sends, never to the screen.
+    if (!token) console.warn("punktfunk: session closed", code, heard);
     this.stopSession();
-    this.set({ kind: "error", origin, message: end.message });
+    this.set({ kind: "error", origin, message: end.message, ...(end.clean ? { clean: true } : {}) });
   }
 
   /** Core's token for close `code` (`punktfunk_core::reject`), empty for a code core does not
