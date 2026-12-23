@@ -38,11 +38,7 @@ use punktfunk_core::session::{MediaV2, Session};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{atomic::AtomicI64, Arc};
-use std::time::{Duration, Instant};
-
-/// One recovery ask per window, as every other client does: a burst of gaps must not storm the
-/// control stream, and the host coalesces further.
-const ASK_THROTTLE: Duration = Duration::from_millis(100);
+use std::time::Instant;
 
 /// Receipt stamps kept for timing a decode: about 2 s of frames at 120 Hz.
 const RECEIPTS: usize = 256;
@@ -1000,19 +996,12 @@ pub extern "C" fn pf_session_pump() -> u32 {
         let now = Instant::now();
         let dropped = session.stats().frames_dropped;
         let want_keyframe = freeze.step(false, |g| g.poll(dropped, now));
-        let throttled = last_ask.is_some_and(|t| now.duration_since(t) < ASK_THROTTLE);
-        if !throttled {
-            if let Some(ask) = recovery::take_ask(want_keyframe, pending_rfi) {
-                *last_ask = Some(now);
-                send_feedback(&asks.ask(ask, now));
-                // A range too wide for RFI asks for a keyframe too, and that one is a loss's.
-                if let (Ask::Keyframe, Some(abr)) = (ask, abr.as_mut()) {
-                    abr.on_keyframe_ask(want_keyframe && freeze.starved());
-                }
-            }
-        }
-        if let Some(again) = asks.resend(now) {
-            send_feedback(&again);
+        let ask = recovery::pump_asks(want_keyframe, pending_rfi, last_ask, asks, now, |fb| {
+            send_feedback(fb);
+        });
+        // A range too wide for RFI asks for a keyframe too, and that one is a loss's.
+        if let (Some(Ask::Keyframe), Some(abr)) = (ask, abr.as_mut()) {
+            abr.on_keyframe_ask(want_keyframe && freeze.starved());
         }
         if let Some(abr) = abr.as_mut() {
             let drops = u64::from(crate::transport::pf_rx_dropped());

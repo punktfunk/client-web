@@ -116,6 +116,36 @@ pub fn take_ask(want_keyframe: bool, pending: &mut Option<(u32, u32)>) -> Option
     )
 }
 
+/// One recovery ask per window, as every other client does: a burst of gaps must not storm the
+/// control stream, and the host coalesces further.
+const ASK_THROTTLE: Duration = Duration::from_millis(100);
+
+/// One pump's recovery datagrams, through `send`: the ask that is due, unless the last went out
+/// inside [`ASK_THROTTLE`], then the open ask's copy when its time has come. Returns the new ask.
+pub fn pump_asks(
+    want_keyframe: bool,
+    pending: &mut Option<(u32, u32)>,
+    last_ask: &mut Option<Instant>,
+    asks: &mut Asks,
+    now: Instant,
+    mut send: impl FnMut(&Feedback),
+) -> Option<Ask> {
+    let throttled = last_ask.is_some_and(|t| now.duration_since(t) < ASK_THROTTLE);
+    let ask = if throttled {
+        None
+    } else {
+        take_ask(want_keyframe, pending)
+    };
+    if let Some(ask) = ask {
+        *last_ask = Some(now);
+        send(&asks.ask(ask, now));
+    }
+    if let Some(again) = asks.resend(now) {
+        send(&again);
+    }
+    ask
+}
+
 /// The page's feedback datagrams: an ask number per recovery ask, and the levels every datagram
 /// carries, which are the last closed report window with its fields, the link rate and the
 /// shape. The host acts on each window number and ask number once, however many copies arrive.
@@ -251,6 +281,40 @@ mod tests {
         assert_eq!(pending, None, "the IDR repairs the range too");
         let mut wide = Some((0, RFI_MAX_RANGE));
         assert_eq!(take_ask(false, &mut wide), Some(Ask::Keyframe));
+    }
+
+    /// The pump around a loss: the gap's range goes out numbered, its copy once a repeat period,
+    /// and nothing more once the anchor after it arrives. A second gap waits out the throttle,
+    /// then goes out under the next number.
+    #[test]
+    fn a_lost_range_is_asked_repeated_and_dropped_when_its_anchor_arrives() {
+        const PERIOD_MS: u64 = 16;
+        let t0 = Instant::now();
+        let (mut next, mut pending, mut last_ask) = (None, None, None);
+        let mut asks = Asks::default();
+        // One pump `ms` after the first: the frames that landed, then what it sends.
+        let mut pump = |ms: u64, frames: &[(u32, u32)]| {
+            for &(index, flags) in frames {
+                on_index(&mut next, &mut pending, index);
+                asks.on_frame(index, flags);
+            }
+            let mut sent = Vec::new();
+            let now = t0 + Duration::from_millis(ms);
+            pump_asks(false, &mut pending, &mut last_ask, &mut asks, now, |fb| {
+                sent.push((fb.ask, fb.keyframe, fb.invalidate));
+            });
+            sent
+        };
+        let first = (1, false, Some((12, 13)));
+        assert_eq!(pump(0, &[(10, 0), (11, 0)]), [], "nothing lost");
+        assert_eq!(pump(1, &[(14, 0)]), [first]);
+        assert_eq!(pump(PERIOD_MS, &[]), [], "inside the period");
+        assert_eq!(pump(1 + PERIOD_MS, &[(15, 0)]), [first], "its copy");
+        assert_eq!(pump(1 + 2 * PERIOD_MS, &[]), [first], "and the next");
+        let anchor = (16, USER_FLAG_RECOVERY_ANCHOR);
+        assert_eq!(pump(1 + 3 * PERIOD_MS, &[anchor]), [], "answered");
+        assert_eq!(pump(60, &[(18, 0)]), [], "inside the throttle");
+        assert_eq!(pump(101, &[]), [(2, false, Some((17, 17)))]);
     }
 
     /// One number per ask, repeated until a later keyframe answers it.
