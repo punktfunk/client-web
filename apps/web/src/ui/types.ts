@@ -179,7 +179,8 @@ type ScreenBody =
   | { kind: "link"; name: string; address: string; launch?: string }
   /** The gamepad console draws this one; the web shell stays out of its way. */
   | { kind: "console" }
-  /** `retry` marks an error worth trying again from, which most network ones are. */
+  /** `retry` marks an error worth trying again from, which most network ones are. `text` is empty
+   *  after a stream that ended with nothing wrong: `head` says how. */
   | { kind: "error"; head: string; text: string; retry?: boolean };
 
 /** The sidebar's destinations. Flows on the way to a host (pairing, trust, errors) sit under

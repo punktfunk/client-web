@@ -736,7 +736,9 @@ export class ConsoleUi implements Ui {
         this.dialled = false;
         this.dropPending();
         this.fetchFailed(s.head, s.text);
-        c.phase(2, `${s.head}. ${s.text}`);
+        // A stream that ended with nothing wrong is no failed connect.
+        if (s.text) c.phase(2, `${s.head}. ${s.text}`);
+        else c.phase(3, s.head);
         this.pushPair("Idle");
         return;
       default:

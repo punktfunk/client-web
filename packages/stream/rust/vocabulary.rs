@@ -1,8 +1,10 @@
 //! Core's wire vocabulary as the page reads it. The page compares a close by core's token, never
-//! by its number, and words a refusal by the message `reject_<token>`. It names a pad's kind by
-//! core's name, and core gives the byte the wire carries. Each frame a host may send that the
-//! page skips is listed in [`NOT_READ`].
+//! by its number, and words a refusal by the message `reject_<token>`. What a close means for the
+//! session is core's end class. The page names a pad's kind by core's name, and core gives the
+//! byte the wire carries. Each frame a host may send that the page skips is listed in
+//! [`NOT_READ`].
 
+use punktfunk_core::client::{end_class, PunktfunkEndReason};
 use punktfunk_core::config::GamepadPref;
 #[cfg(test)]
 use punktfunk_core::quic::v2::registry as reg;
@@ -29,6 +31,15 @@ pub extern "C" fn pf_close_token_ptr(code: u32) -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_close_token_len(code: u32) -> u32 {
     close_token(code).len() as u32
+}
+
+/// Core's class ([`end_class`]) for a session that close `code` ended, as its byte. A `code`
+/// below 0 is a carrier that failed: no host sent it, and the link was lost.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_close_class(code: i32) -> u32 {
+    let code = u32::try_from(code).ok();
+    let typed = code.and_then(RejectReason::from_close_code);
+    end_class(PunktfunkEndReason::from_close_code(code), typed) as u32
 }
 
 /// The close a player's quit sends: the host ends the title and drops its display at once.
@@ -86,6 +97,8 @@ const NOT_READ: &[u64] = &[
     reg::MSG_START_STATUS,
     // Sent only under `FEATURE_LIVE_CAPS`, which the page does not offer.
     reg::MSG_SESSION_CAPS,
+    // Sent only under `FEATURE_HOST_DECIDES`, which the page does not offer.
+    reg::MSG_RATE_LINE,
     // The page never turns the shared clipboard on.
     reg::MSG_CLIP_STATE,
     reg::MSG_CLIP_OFFER,
@@ -98,7 +111,9 @@ const NOT_READ: &[u64] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use punktfunk_core::quic::APP_EXITED_CLOSE_CODE;
     use reg::{frames_read_in, Reader, FRAMES};
+    use serde_json::Value;
 
     #[test]
     fn every_close_core_names_reads_as_its_token() {
@@ -110,6 +125,51 @@ mod tests {
         assert_eq!(close_token(PATH_SHRANK_CLOSE_CODE), "path-shrank");
         assert_eq!(close_token(0), "");
         assert_eq!(close_token(u32::MAX), "");
+    }
+
+    /// `session-end-vectors.json` of the Punktfunk checkout Cargo resolved for this crate.
+    fn session_end_vectors() -> Value {
+        let run = std::process::Command::new(env!("CARGO"))
+            .args(["metadata", "--format-version", "1", "--locked"])
+            .output()
+            .expect("cargo runs");
+        let meta: Value = serde_json::from_slice(&run.stdout).expect("cargo metadata");
+        let packages = meta["packages"].as_array().expect("packages");
+        let core = packages.iter().find(|p| p["name"] == "punktfunk-core");
+        let manifest = core.expect("core is a dependency")["manifest_path"].as_str();
+        let file = std::path::Path::new(manifest.expect("a path"))
+            .ancestors()
+            .map(|dir| dir.join("clients/shared/session-end-vectors.json"))
+            .find(|f| f.exists())
+            .expect("the checkout holds the file");
+        serde_json::from_slice(&std::fs::read(file).expect("readable")).expect("JSON")
+    }
+
+    /// Every shared class case, by the close code the page hears it as.
+    #[test]
+    fn every_shared_class_case_reads_from_its_close_code() {
+        let file = session_end_vectors();
+        let cases = file["class_cases"].as_array().expect("class_cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().expect("name");
+            let code = match (case["reject"].as_str(), case["reason"].as_str()) {
+                (Some(token), _) => {
+                    RejectReason::from_token(token).expect(name).close_code() as i32
+                }
+                (None, Some("game-exited")) => APP_EXITED_CLOSE_CODE as i32,
+                (None, Some("host-ended")) => 0,
+                (None, Some("host-error")) => 1,
+                (None, Some("lost")) => -1,
+                // No close came yet, or the page made it: the page classes neither.
+                (None, Some("none" | "local")) => continue,
+                other => panic!("{name}: {other:?}"),
+            };
+            let want = &file["classes"][case["expect"].as_str().expect("expect")];
+            assert_eq!(want.as_u64(), Some(pf_close_class(code).into()), "{name}");
+        }
+        let shrunk = pf_close_class(PATH_SHRANK_CLOSE_CODE as i32);
+        assert_eq!(shrunk, pf_close_class(-1), "a redial heals it");
     }
 
     #[test]

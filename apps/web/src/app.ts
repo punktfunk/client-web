@@ -499,6 +499,7 @@ class App {
       }
       case "error": {
         this.windowed();
+        if (s.clean) return this.show({ kind: "error", head: s.message, text: "", retry: true });
         return this.show({
           kind: "error",
           head: s.skew
