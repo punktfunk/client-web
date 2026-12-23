@@ -17,11 +17,12 @@
 //                      open so do the controllers (`pageHasPads`)
 //
 // `data-steer` on <html> says what is steering: `focus` after a key or a controller, `pointer`
-// after a mouse or a finger. Focus only moves by itself while it is `focus`.
+// after a mouse or a finger. Focus only moves by itself while it is `focus`. `data-pad` beside it is
+// the kind of the controller that pressed last, and is absent once a key or a remote does.
 
-import { pageHasPads, tvBack } from "@punktfunk/stream";
+import { padKind, pageHasPads, tvBack } from "@punktfunk/stream";
 import type { Actions, Screen } from "../types.ts";
-import { backFrom } from "./back.ts";
+import { backAtRoot, backFrom } from "./back.ts";
 import { around, aside, type Box, closest, type Direction, nearest } from "./nearest.ts";
 import { type PadPress, watchPads } from "./pad.ts";
 import { isField, isLayer, isTick, layerOf, type Stop, stopsIn, topLayer } from "./stops.ts";
@@ -44,8 +45,9 @@ const NAV = '[data-focus-group="nav"]';
 /** Keys the page keeps while a stream is up; everything else on it is the game's. */
 const LOCAL_KEYS = '[data-pf-keys="local"]';
 
-/** Steer the page by focus. `screen` and `actions` are read at each press. Returns the uninstall. */
-export function installFocus(screen: () => Screen, actions: () => Actions): () => void {
+/** Steer the page by focus. `screen` and `actions` are read at each press. `leave` asks whether to
+ *  leave the app; none in a browser. Returns the uninstall. */
+export function installFocus(screen: () => Screen, actions: () => Actions, leave?: () => void): () => void {
   const root = document.documentElement;
   root.dataset["steer"] ??= "pointer";
   const steering = () => root.dataset["steer"] === "focus";
@@ -173,10 +175,9 @@ export function installFocus(screen: () => Screen, actions: () => Actions): () =
       to(actions());
       return true;
     }
-    // Under a mouse, Escape on a root screen puts no ring on the navigation.
-    if (!steering()) return false;
-    // Already on the navigation: a browser has nowhere further back. An app on a TV leaves here.
-    if (document.activeElement?.closest(NAV)) return false;
+    const step = backAtRoot({ steering: steering(), onNav: !!document.activeElement?.closest(NAV), app: !!leave });
+    if (step === "leave") leave?.();
+    if (step !== "nav") return step === "leave";
     const nav = reach().filter((s) => s.el.closest(NAV));
     const stop = nav[0] && enter(groupOf(nav[0].el), nav);
     if (stop) focus(stop);
@@ -196,6 +197,8 @@ export function installFocus(screen: () => Screen, actions: () => Actions): () =
   /** Before the components: an arrow that would be swallowed by the control it should leave. */
   const onKeyFirst = (e: KeyboardEvent) => {
     if (theGames(e.target)) return;
+    // A controller's keys are the page's own events.
+    if (e.isTrusted) delete root.dataset["pad"];
     // What the key is about to remove is measured while it is still there.
     remember();
     const dir = ARROWS[e.key];
@@ -239,7 +242,7 @@ export function installFocus(screen: () => Screen, actions: () => Actions): () =
       const s = screen();
       if (s.kind === "streaming" && !s.menu) return;
       // The browser empties a search field on Escape. The next one goes back.
-      if (e.isTrusted && at instanceof HTMLInputElement && at.type === "search" && at.value) return;
+      if (e.isTrusted && at instanceof HTMLInputElement && at.type === "search" && at.value && !at.readOnly) return;
       if (back()) e.preventDefault();
     }
   };
@@ -264,6 +267,8 @@ export function installFocus(screen: () => Screen, actions: () => Actions): () =
     if (!down) return onPicture ? undefined : void send("keyup", key);
     const shown = steering();
     steer("focus");
+    const pad = navigator.getGamepads().find((g) => g?.mapping === "standard" && (g.buttons.some((b) => b.pressed) || g.axes.some((a) => Math.abs(a) > 0.4)));
+    if (pad) root.dataset["pad"] = padKind(pad.id);
     if (onPicture && key === "Escape") return void back();
     if (!onPicture && key !== "Enter") return void send("keydown", key, repeat);
     // The first press after a mouse shows where focus is; nobody presses what they cannot see.

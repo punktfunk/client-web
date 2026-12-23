@@ -13,18 +13,21 @@
 // `render(screen)` is one external store the tree subscribes to. The DOM follows a value, and
 // the frame loop underneath never waits on it: React commits on its own tick.
 
-import { packaged } from "@punktfunk/stream";
+import { exitApp, packaged } from "@punktfunk/stream";
 import { toast, Toaster } from "@unom/ui/toast";
 import { MotionConfig } from "motion/react";
-import { type JSX, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { type JSX, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import "../styles.css";
 import { Stagger } from "@/components/stagger";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { m } from "../paraglide/messages.js";
 import { applyForm, type Form, FormContext, formOf } from "./form.ts";
 import { installFocus } from "./focus/engine.ts";
 import { Frame } from "./frame.tsx";
 import { Home } from "./home.tsx";
+import { Hints } from "./hints.tsx";
 import { Hud } from "./hud.tsx";
 import { Library } from "./library.tsx";
 import { SettingsDialog, SettingsPage } from "./settings.tsx";
@@ -124,7 +127,8 @@ export function Toasts(): JSX.Element {
 /** The whole interface for one `Screen`. Exported so Storybook draws a screen exactly as the
  *  page does, with no `WebShell` behind it. */
 export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actions }): JSX.Element | null {
-  useFocus(screen, actions);
+  const [leaving, setLeaving] = useState(false);
+  useFocus(screen, actions, () => setLeaving(true));
   const kind = screen.kind;
   // The console's own canvas is the interface: nothing here may cover it or take its pointer.
   if (kind === "console") return null;
@@ -146,7 +150,7 @@ export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actio
       <div className="fixed inset-0 z-2" data-screen={kind} data-focus-scope>
         <div className="pf-aurora" aria-hidden="true" />
         <Announce screen={screen} />
-        <Frame tab={tabOf(screen)} host={kind === "library" ? screen.host : undefined} actions={actions}>
+        <Frame tab={tabOf(screen)} host={kind === "library" ? screen.host : undefined} actions={actions} foot={<Hints screen={screen} />}>
           {/* A new page fades in; the old one does not wait to fade out first. The page is the
               root of its own cascade, as the console's `<Section>` is: the cards on it arrive
               one after another, from the moment the page does. */}
@@ -154,18 +158,45 @@ export function ShellFrame({ screen, actions }: { screen: Screen; actions: Actio
             <Page screen={screen} actions={actions} />
           </Stagger>
         </Frame>
+        {leaving && <Leave onStay={() => setLeaving(false)} />}
       </div>
     </MotionConfig>
   );
 }
 
-/** Arrows, a remote and a controller steer whatever this frame shows (`focus/engine.ts`). */
-function useFocus(screen: Screen, actions: Actions): void {
+/** Whether to leave the app, asked by Back where nothing lies behind the page. */
+function Leave({ onStay }: { onStay: () => void }): JSX.Element {
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onStay(); }}>
+      <DialogContent className="max-w-sm" aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle>{m.console_exit_message()}</DialogTitle>
+        </DialogHeader>
+        {/* Room for the focus ring between the two. */}
+        <DialogFooter className="gap-3">
+          <Button autoFocus variant="secondary" onClick={onStay}>{m.common_cancel()}</Button>
+          <Button
+            onClick={() => {
+              onStay();
+              if (!exitApp()) console.warn("punktfunk: this page cannot close its app");
+            }}
+          >
+            {m.console_exit_confirm()}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Arrows, a remote and a controller steer whatever this frame shows (`focus/engine.ts`). `leave`
+ *  is asked for on a packaged page only. */
+function useFocus(screen: Screen, actions: Actions, leave: () => void): void {
   const shown = useRef({ screen, actions });
   useLayoutEffect(() => {
     shown.current = { screen, actions };
   });
-  useEffect(() => installFocus(() => shown.current.screen, () => shown.current.actions), []);
+  useEffect(() => installFocus(() => shown.current.screen, () => shown.current.actions, packaged() ? leave : undefined), []);
 }
 
 function Page({ screen, actions }: { screen: Screen; actions: Actions }): JSX.Element {
@@ -198,7 +229,7 @@ function announce(s: Screen): string {
   switch (s.kind) {
     case "home": return s.error ? s.error : s.busy ? m.browser_announce_connecting_a11y() : m.browser_announce_hosts_a11y({ count: s.hosts.length });
     case "accept": return m.browser_announce_accept_a11y();
-    case "connecting": return m.browser_announce_connecting_to_a11y({ host: s.origin });
+    case "connecting": return s.phase === "waking" ? m.dial_waking({ host: s.host ?? s.origin }) : m.browser_announce_connecting_to_a11y({ host: s.origin });
     case "pair": return s.error ?? m.browser_announce_pair_a11y();
     case "waiting": {
       const waiting = m.browser_announce_waiting_a11y({ name: s.name });

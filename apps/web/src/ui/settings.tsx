@@ -14,6 +14,7 @@ import {
   DEFAULTS,
   MODIFIERS,
   nearest,
+  packaged,
   padButtons,
   pageShortcuts,
   type Press,
@@ -143,14 +144,17 @@ function SettingsTabs({ screen, actions }: { screen: SettingsScreen; actions: Ac
       </TabsList>
 
       <Panel value="general">
-        <Group title={m.prefs_group_session()}>
-          <Toggle
-            label={m.player_fullscreen_on_stream()}
-            hint={m.player_fullscreen_on_stream_hint()}
-            on={v.fullscreen}
-            onChange={(on) => set({ fullscreen: on })}
-          />
-        </Group>
+        {/* A packaged app fills its screen, and has this interface alone. */}
+        {!packaged() && (
+          <Group title={m.prefs_group_session()}>
+            <Toggle
+              label={m.player_fullscreen_on_stream()}
+              hint={m.player_fullscreen_on_stream_hint()}
+              on={v.fullscreen}
+              onChange={(on) => set({ fullscreen: on })}
+            />
+          </Group>
+        )}
         <Group title={m.prefs_group_statistics()}>
           <Row label={m.player_stats_verbosity()} hint={statsKeys && m.player_stats_verbosity_cycle_hint({ keys: statsKeys })}>
             <Segmented
@@ -166,7 +170,7 @@ function SettingsTabs({ screen, actions }: { screen: SettingsScreen; actions: Ac
             />
           </Row>
         </Group>
-        {!screen.streaming && (
+        {!screen.streaming && !packaged() && (
           <Group title={m.prefs_group_interface()}>
             <Row label={m.browser_console_mode()} hint={m.browser_console_mode_hint()}>
               <Button size="sm" variant="secondary" onClick={() => actions.consoleMode(true)}>{m.browser_console_mode_switch()}</Button>

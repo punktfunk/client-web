@@ -5,6 +5,7 @@
 // press answers at once, and the pill behind the tab you are on slides across rather than
 // blinking out and back. Keep the variants in step with that file.
 
+import { packaged } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { Gamepad2, LibraryBig, type LucideIcon, Monitor, Settings } from "lucide-react";
 import { motion, stagger, type Variants } from "motion/react";
@@ -45,12 +46,15 @@ export function Frame({
   tab,
   host,
   actions,
+  foot,
   children,
 }: {
   tab: Tab;
   /** The host the library belongs to, under the Library entry. */
   host?: string | undefined;
   actions: Actions;
+  /** Stays under the page while it scrolls. */
+  foot?: ReactNode;
   children: ReactNode;
 }): JSX.Element {
   return (
@@ -74,13 +78,16 @@ export function Frame({
               onClick={() => actions.navigate(t)}
             />
           ))}
-          <SidebarItem
-            icon={Gamepad2}
-            label={m.browser_nav_console()}
-            title={m.browser_nav_console_hint()}
-            className="mt-auto"
-            onClick={() => actions.consoleMode(true)}
-          />
+          {/* The packaged app has this interface alone. */}
+          {!packaged() && (
+            <SidebarItem
+              icon={Gamepad2}
+              label={m.browser_nav_console()}
+              title={m.browser_nav_console_hint()}
+              className="mt-auto"
+              onClick={() => actions.consoleMode(true)}
+            />
+          )}
         </motion.nav>
       </aside>
 
@@ -97,6 +104,7 @@ export function Frame({
         <main className="min-w-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-20 pb-20 sm:scroll-pb-0 sm:pb-0" data-focus-group="page">
           {children}
         </main>
+        {foot}
       </div>
 
       <motion.nav

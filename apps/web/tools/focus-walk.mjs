@@ -5,7 +5,10 @@
 // a fresh copy of the screen, one Back, and the action the page asked for. Controller: a pad drawn
 // up in the page moves, picks and goes back. Stream: it opens the menu over a stream, steers it and
 // closes it, and the host hears none of that. Recovery: an element that leaves hands focus to its
-// neighbour. Mouse: moving and clicking never focuses anything.
+// neighbour. Mouse: moving and clicking never focuses anything. Typing: in the TV form arrows pass
+// over a text field, OK opens it, and Done or Back hands it back. Leaving: a page opened from disk is
+// a packaged one, and Back on its navigation asks whether to leave. Hints: the TV form's bottom row
+// follows the focus and what steers.
 // A control that no arrow reaches, or a Back that does something else, fails the run.
 //
 //   npm run build-storybook -w punktfunk-web
@@ -16,6 +19,7 @@
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { staticServer } from "./static-server.mjs";
 
@@ -59,6 +63,7 @@ const WALKS = [
       await click(page, "Choose");
     },
   },
+  { story: "settings", name: "settings in the app", form: "tv", packaged: true, back: "openSettings(false)" },
   { story: "settings-streaming", back: "openSettings(false)" },
   { story: "pair", back: "back()" },
   { story: "unlock", back: "back()" },
@@ -66,6 +71,7 @@ const WALKS = [
   { story: "seat-wait", back: "back()" },
   { story: "waiting", back: "cancelRequest()" },
   { story: "connecting", back: "back()" },
+  { story: "waking", back: "back()" },
   { story: "accept", back: "back()" },
   { story: "trust", back: "back()" },
   { story: "link", back: "followLink(false)" },
@@ -90,6 +96,17 @@ function helpers() {
   const pad = { mapping: "standard", id: "walk", index: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
   let plugged = false;
   navigator.getGamepads = () => (plugged ? [pad] : [null]);
+  // A packaged page has no server. Storybook reads its index with `fetch`, which refuses `file:`.
+  if (location.protocol === "file:") {
+    globalThis.fetch = (url) =>
+      new Promise((done, fail) => {
+        const r = new XMLHttpRequest();
+        r.open("GET", url);
+        r.onload = () => done(new Response(r.responseText));
+        r.onerror = fail;
+        r.send();
+      });
+  }
   globalThis.walk = {
     focus: () => {
       const el = document.activeElement;
@@ -187,12 +204,17 @@ async function main() {
   const server = staticServer(ROOT);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address();
-  const browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
+  const browser = await chromium.launch({
+    args: ["--allow-file-access-from-files"],
+    ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {}),
+  });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark", reducedMotion: "reduce", locale: "en-US" });
   await context.addInitScript(helpers);
   const open = async (walk) => {
     const page = await context.newPage();
-    await page.goto(`http://127.0.0.1:${port}/iframe.html?id=${walk.story.includes("--") ? walk.story : `screens--${walk.story}`}&viewMode=story`, { waitUntil: "networkidle" });
+    const from = walk.packaged ? pathToFileURL(ROOT).href : `http://127.0.0.1:${port}`;
+    const id = walk.story.includes("--") ? walk.story : `screens--${walk.story}`;
+    await page.goto(`${from}/iframe.html?id=${id}&viewMode=story&globals=form:${walk.form ?? "desk"}`, { waitUntil: "networkidle" });
     await page.waitForSelector("[data-screen]");
     await page.waitForTimeout(400);
     await walk.open?.(page);
@@ -384,6 +406,123 @@ async function main() {
     await settled(page);
     const beside = await page.evaluate(() => walk.focus());
     say(!!beside && !beside.nav, `recovery: "${card?.name}" gone, focus on "${beside?.name}"`);
+    await page.close();
+  });
+
+  await attempt("typing", async () => {
+    const field = (page) =>
+      page.evaluate(() => {
+        const el = document.activeElement;
+        return el.tagName === "INPUT" ? [el.dataset.typing ?? "always", el.value].join(":") : (walk.focus()?.name ?? "nothing");
+      });
+    const type = async (page, ...keys) => {
+      for (const key of keys) await press(page, key);
+      return field(page);
+    };
+    // As Samsung's runtime sends the keys of its keyboard and its remote.
+    const sent = async (page, key, keyCode) => {
+      await page.evaluate((init) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true })), { key, keyCode });
+      await settled(page);
+      return field(page);
+    };
+    const is = (got, want, line) => say(got === want, `typing: ${line} → ${got}`);
+
+    let page = await open({ story: "home-first-run", form: "tv" });
+    is(await type(page, "a"), "closed:", "a letter on a field nobody opened");
+    is(await type(page, "Enter", "9"), "open:9", "OK, then a digit");
+    is(await sent(page, "Select", 65376), "closed:9", "Done");
+    is(await type(page, "ArrowDown"), "Connect", "an arrow leaves it");
+    is(await type(page, "ArrowUp"), "closed:9", "an arrow comes back");
+    is(await type(page, "Enter", "8"), "open:98", "OK again types at the end");
+    is(await sent(page, "XF86Back", 10009), "closed:98", "Back");
+    is((await page.evaluate(() => walk.calls())).join(), "", "nothing asked of the page");
+    await page.close();
+
+    page = await open({ story: "pair", form: "tv" });
+    await type(page, "Enter", "1", "2");
+    is(await sent(page, "Select", 65376), "closed:12", "Done on a PIN sends nothing");
+    is((await page.evaluate(() => walk.calls())).join(), "", "and asks nothing");
+    await page.close();
+
+    page = await open({ story: "home", form: "tv" });
+    await type(page, "ArrowRight", "Enter");
+    for (let n = 0; n < 12 && (await field(page)) !== "Rename"; n++) await press(page, "ArrowDown");
+    await type(page, "Enter", "Enter", "2");
+    is((await sent(page, "Select", 65376)).slice(0, 6), "Stream", "Done on a host's name, focus back on a card");
+    say((await page.evaluate(() => walk.calls())).join().endsWith('2")'), "typing: and the name is kept");
+    await page.close();
+
+    page = await open({ story: "home-first-run" });
+    is(await type(page, "9"), "always:9", "at a desk a field takes text at once");
+    await page.close();
+  });
+
+  await attempt("leaving", async () => {
+    const at = (page) => page.evaluate(() => [document.querySelector('[role="dialog"] h2')?.innerText ?? "no question", walk.focus()?.name].join(", "));
+    const is = (got, want, line) => say(got === want, `leaving: ${line} → ${got}`);
+    let page = await open({ story: "home", form: "tv", packaged: true });
+    await page.evaluate(() => {
+      globalThis.left = 0;
+      globalThis.tizen = { application: { getCurrentApplication: () => ({ exit: () => left++ }) } };
+    });
+    await press(page, "Escape");
+    is(await at(page), "no question, Hosts", "Back on Hosts");
+    await press(page, "Escape");
+    is(await at(page), "Exit Punktfunk?, Cancel", "Back again");
+    await press(page, "Escape");
+    is(await at(page), "no question, Hosts", "Back from the question");
+    await press(page, "Escape");
+    await press(page, "Enter");
+    is(`${await at(page)}, left ${await page.evaluate(() => left)}`, "no question, Hosts, left 0", "Cancel");
+    await press(page, "Escape");
+    await press(page, "ArrowRight");
+    is(await at(page), "Exit Punktfunk?, Exit", "an arrow reaches the yes");
+    await press(page, "Enter");
+    say((await page.evaluate(() => left)) === 1, "leaving: yes closes the app");
+    await page.close();
+
+    page = await open({ story: "home", form: "tv" });
+    for (let n = 0; n < 3; n++) await press(page, "Escape");
+    is(await at(page), "no question, Hosts", "Back three times in a browser");
+    await page.close();
+  });
+
+  await attempt("hints", async () => {
+    const row = (page) =>
+      page.evaluate(() => {
+        const el = document.querySelector("main + div");
+        if (!el || !el.checkVisibility({ visibilityProperty: true })) return "none";
+        return [...el.children].map((hint) => (hint.firstChild.innerText || hint.querySelector("svg").classList[1]) + " " + hint.lastChild.textContent).join(", ");
+      });
+    const is = (got, want, line) => say(got === want, `hints: ${line} → ${got}`);
+    let page = await open({ story: "home", form: "tv" });
+    is(await row(page), "OK Connect, lucide-corner-down-left Back", "a host's card");
+    await press(page, "Escape");
+    is(await row(page), "OK Select", "the navigation in a browser");
+    await page.evaluate(() => walk.plug());
+    await page.evaluate(() => walk.hold(15, true));
+    await page.waitForTimeout(100);
+    await page.evaluate(() => walk.hold(15, false));
+    await page.waitForTimeout(100);
+    is(await row(page), "A Connect, B Back", "a controller");
+    await page.mouse.move(700, 600);
+    await page.mouse.move(720, 620);
+    is(await row(page), "none", "a mouse");
+    await page.close();
+
+    page = await open({ story: "home", form: "tv", packaged: true });
+    await press(page, "Escape");
+    is(await row(page), "OK Select, lucide-corner-down-left Quit", "the navigation in the app");
+    say((await page.getByText("Click a host").count()) === 0, "hints: Hosts asks for no click");
+    await page.close();
+
+    page = await open({ story: "pair", form: "tv" });
+    is(await row(page), "OK Type, lucide-corner-down-left Back", "a closed field");
+    await page.close();
+
+    page = await open({ story: "home" });
+    await press(page, "ArrowDown");
+    is(await row(page), "none", "at a desk");
     await page.close();
   });
 

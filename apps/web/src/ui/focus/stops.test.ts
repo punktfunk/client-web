@@ -36,6 +36,7 @@ test("the caret keeps left and right in a text field only", () => {
   for (const type of ["text", "password", "search", "number"]) assert.equal(isField(el("INPUT", type)), true, type);
   for (const type of ["checkbox", "radio", "range", "submit"]) assert.equal(isField(el("INPUT", type)), false, type);
   assert.equal(isField(el("TEXTAREA")), true);
+  assert.equal(isField({ tagName: "INPUT", type: "text", readOnly: true } as unknown as Element), false);
   assert.equal(isField(el("BUTTON")), false);
   assert.equal(isField(null), false);
   assert.equal(isTick(el("INPUT", "checkbox")), true);

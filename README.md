@@ -258,11 +258,12 @@ visitor to each host. `Dockerfile` and `deploy/` package it.
 | `src/ui/types.ts` | The `Screen` a UI renders and the `Actions` it may emit. The seam between the two interfaces. |
 | `src/ui/shell.tsx` | The web-native interface, on React: `WebShell` is one external store of `Screen`, a component per kind, one live region. The default. |
 | `src/ui/{home,sheets,library,hud,settings}.tsx` | The screens, one file per shape. `pieces.tsx` is what they share. |
-| `src/ui/focus/` | Arrow keys, a TV remote and a controller steer the web shell. `engine.ts` moves DOM focus and names the marks a page can carry; `nearest.ts` picks where an arrow goes, `back.ts` is what Back does on each screen, `pad.ts` turns a controller into keys. |
+| `src/ui/focus/` | Arrow keys, a TV remote and a controller steer the web shell. `engine.ts` moves DOM focus and names the marks a page can carry; `nearest.ts` picks where an arrow goes, `back.ts` is what Back does on each screen, `pad.ts` turns a controller into keys, `typing.ts` is when a text field opens for typing on a TV. |
 | `src/components/stagger.tsx` | The console's on-mount cadence, kept in step with its file of the same name: every page is a cascade its cards arrive in one after another, and nothing from `@unom/ui` moves until a `<Stagger root>` above it says so. |
 | `src/ui/grid-window.ts` | Which rows of the library's grid are mounted: the ones near the screen, and the one with the focus. |
 | `src/ui/cover-reads.ts` | Which covers are read, and when: the ones a mounted tile waits for, a few at a time. |
 | `src/ui/form.ts` | Which form the web shell draws in, desk or TV, and the `useForm()` a component reads it by. `styles.css` keys on the attributes it writes to `<html>`. |
+| `src/ui/hints.tsx` | The TV form's bottom row: what OK and Back do, in the glyphs of whatever steers. An element names its own OK with `data-ok`. |
 | `src/ui/console.ts` | The gamepad interface: `pf-console-ui` on a canvas, through `engine.console`. `?ui=console`. |
 | `src/ui/cjk-font.ts` | The console's CJK faces: the slice that holds each character it reports it drew as a box, fetched once. |
 | `src/ui/{fixtures.ts,screens.stories.tsx}` | Every `Screen` as a fixture, and the stories both harnesses render from it. |

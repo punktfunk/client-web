@@ -182,7 +182,10 @@ class App {
   /** What a probe last said about each known host, and when. */
   private readonly reachCache = new Map<string, { reach: Reach; at: number }>();
   /** Hosts a wake went to that have not answered yet. */
-  private readonly waking = new Set<string>();
+  private readonly waking = new Map<string, Promise<boolean>>();
+  /** The host a stream waits on while it wakes. A new object per wait, so one that was cancelled
+   *  is told from the next. */
+  private wakingFor: { origin: string } | null = null;
   private probing = false;
   /** Each host's Screen section as last read, with the management API that writes its pick:
    *  the device token comes from a connection, so only hosts reached this visit have one. */
@@ -246,10 +249,20 @@ class App {
         // Otherwise a stream a card asked for is still what the retry is for.
         if (this.dropped) this.resumeOnReady = this.dropped;
         this.dropped = null;
-        if ("origin" in s && s.origin) this.reconnect(s.origin);
+        if (!("origin" in s) || !s.origin) return;
+        const { origin } = s;
+        if (this.asleep(origin)) return void this.wakeFirst(origin, () => this.reconnect(origin));
+        this.reconnect(origin);
       },
       // Leaving the profile gate goes back to the host, not away from it.
-      back: () => (this.gate ? this.cancelGate() : engine.disconnect()),
+      back: () => {
+        if (this.wakingFor) {
+          this.wakingFor = null;
+          return this.render(engine.current);
+        }
+        if (this.gate) this.cancelGate();
+        else engine.disconnect();
+      },
       play: (entry, profile) => this.play(entry, undefined, profile),
       pickProfile: (id) => this.pickProfile(id),
       unlock: (secret, stay) => this.unlock(secret, stay),
@@ -370,6 +383,10 @@ class App {
     if (this.settingsOpen) {
       return this.show({ kind: "settings", values: this.prefs, streaming: s.kind === "streaming" });
     }
+    if (this.wakingFor) {
+      const { origin } = this.wakingFor;
+      return this.show({ kind: "connecting", origin, phase: "waking", host: this.nameOf(origin) });
+    }
     // The library reaching its shelf's host is the library loading, not a sheet in its way.
     if (this.quiet && (s.kind === "reaching" || s.kind === "connecting")) return this.showLibrary();
     this.quiet = false;
@@ -396,6 +413,8 @@ class App {
         return this.show({ kind: "accept", origin: s.origin, url: s.acceptUrl, ...(again ? { again } : {}) });
       }
       case "unreachable":
+        // What a card says of the host, and whether trying again wakes it first.
+        this.reachCache.set(s.origin, { reach: "unreachable", at: Date.now() });
         return this.show({
           kind: "error",
           head: m.browser_no_answer_title(),
@@ -535,6 +554,7 @@ class App {
     this.tab = tab;
     this.link = null;
     this.gate = null;
+    this.wakingFor = null;
     if (FLOWS.has(s.kind) && !(this.quiet && tab === "library")) {
       this.quiet = false;
       this.engine.disconnect();
@@ -806,14 +826,19 @@ class App {
   /**
    * Wake a host through the page's server, which sits on its network where a browser cannot send
    * a magic packet. Then ask after it every few seconds, as it boots, until it answers or a minute
-   * has gone. `false` when no packet went out: refused or failed, which the page has said.
+   * has gone. `false` when no packet went out: refused or failed, which the page has said. A second
+   * ask joins the first.
    */
-  private async wake(origin: string): Promise<boolean> {
+  private wake(origin: string): Promise<boolean> {
     const url = this.configured.get(origin)?.wake;
-    if (!url) return false;
-    if (this.waking.has(origin)) return true;
-    this.waking.add(origin);
+    if (!url) return Promise.resolve(false);
+    const going = this.waking.get(origin) ?? this.sendWake(origin, url);
+    this.waking.set(origin, going);
     this.redrawLists();
+    return going;
+  }
+
+  private async sendWake(origin: string, url: string): Promise<boolean> {
     try {
       const r = await serverFetch()(url, { method: "POST" });
       if (r.status === 403 || r.status === 429) {
@@ -839,6 +864,25 @@ class App {
       this.waking.delete(origin);
       this.redrawLists();
     }
+  }
+
+  /** The host did not answer when last asked, and the page's server can wake it. Never so for the
+   *  console, which asks for its own wakes. */
+  private asleep(origin: string): boolean {
+    return this.web && !!this.configured.get(origin)?.wake && this.reachCache.get(origin)?.reach === "unreachable";
+  }
+
+  /** Wake a host, then go on with `then`: the wait is a screen of its own, and Cancel or another tab
+   *  drops it. A host that stays asleep leaves the page where it was, with a line that says so. */
+  private async wakeFirst(origin: string, then: () => void): Promise<void> {
+    const wait = { origin };
+    this.wakingFor = wait;
+    this.render(this.engine.current);
+    await this.wake(origin);
+    if (this.wakingFor !== wait) return;
+    this.wakingFor = null;
+    if (this.reachCache.get(origin)?.reach === "ok") then();
+    else this.render(this.engine.current);
   }
 
   /** Forget a host. From the trust screen this is "forget and pair again", so the reconnect
@@ -1316,13 +1360,15 @@ class App {
    *  a click, which is the one moment the browser allows fullscreen. */
   private play(entry?: LibraryEntry, origin = this.currentShelf(), profile?: string): void {
     if (!origin) return;
-    if (this.web && this.prefs.fullscreen && !document.fullscreenElement) {
+    // A packaged app fills its screen already, and offers no such setting.
+    if (this.web && !packaged() && this.prefs.fullscreen && !document.fullscreenElement) {
       this.fullscreened = true;
       this.engine.fullscreen(true);
     }
     const s = this.engine.current;
     // `profile-locked`: the console's own prompt dials again from where the host left it.
     if ((s.kind === "ready" || s.kind === "profile-locked") && s.origin === origin) return this.start(entry, profile);
+    if (this.asleep(origin)) return void this.wakeFirst(origin, () => this.play(entry, origin, profile));
     this.quiet = false;
     this.resumeOnReady = { ...(entry ? { entry } : {}), ...(profile !== undefined ? { profile } : {}) };
     void this.engine.connect(this.targetOf(origin));

@@ -1,7 +1,7 @@
 // The pages that are a question rather than a list: one sheet each, centred in the frame.
 
 import { passwordProblem, pinDigits } from "@punktfunk/stream";
-import { type JSX, useState } from "react";
+import { type JSX, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,20 +14,32 @@ type Props<K extends Screen["kind"]> = { screen: Extract<Screen, { kind: K }>; a
 
 export function Connecting({ screen, actions }: Props<"connecting">): JSX.Element {
   const title =
-    screen.phase === "reaching" ? m.browser_dial_reaching()
+    screen.phase === "waking" ? m.dial_waking({ host: screen.host ?? bare(screen.origin) })
+      : screen.phase === "reaching" ? m.browser_dial_reaching()
       : screen.phase === "starting" ? m.browser_dial_starting_stream()
       : screen.phase === "opening" ? m.unlock_starting({ host: screen.host ?? bare(screen.origin) })
       : screen.phase === "reconnecting" ? m.notice_reconnecting()
       : m.dial_connecting();
   return (
     <Sheet title={title}>
-      <Sub>{bare(screen.origin)}</Sub>
+      <Sub>{screen.phase === "waking" ? <Waited /> : bare(screen.origin)}</Sub>
       <Spinner className="mx-auto my-8 block size-12" />
       <Row>
         <Button variant="secondary" onClick={() => actions.back()}>{m.common_cancel()}</Button>
       </Row>
     </Sheet>
   );
+}
+
+/** How long a host has been waking. It takes as long as it boots, so the count is what moves. */
+function Waited(): JSX.Element {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const since = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - since) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <>{m.dial_waking_progress({ seconds })}</>;
 }
 
 /** Who plays on a box with profiles. The saved pick leads, so it is where focus starts. */
