@@ -19,7 +19,7 @@ import type { PunktfunkModule } from "./emscripten.ts";
 import { DeviceRefused, fingerprintOf, Host, type LibraryEntry, VersionSkew } from "./host.ts";
 import * as pf from "./pf-connect.ts";
 import { type Decodable, decodableCodecs, decodeSupported, hdrDisplay, planeBackend, VideoPipe, webgpuUsable } from "./video.ts";
-import { InputPipe, padByte, playRumble } from "./input.ts";
+import { InputPipe, padByte, pageHasPads, playRumble } from "./input.ts";
 import { type Action, type Device, resolve, Shortcuts } from "./shortcuts.ts";
 import { AudioPipe, type AudioSnapshot, opusHead, playableChannels } from "./audio.ts";
 import { MicPipe, type MicState } from "./mic.ts";
@@ -1650,7 +1650,7 @@ export class Engine {
       this.inputSize = { width: v.width, height: v.height };
       this.input.tune({ streamWidth: v.width, streamHeight: v.height });
     }
-    this.input?.poll();
+    this.input?.poll(pageHasPads());
     // A pad chord in `poll` can end the stream; what follows would report it live again.
     if (!this.video) return;
     if (v?.width) {

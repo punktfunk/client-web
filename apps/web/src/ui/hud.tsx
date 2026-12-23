@@ -4,7 +4,7 @@
 import type { HudCorner, HudLine } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { Maximize, Menu, MousePointer2, Settings } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { type JSX, useEffect, useState } from "react";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -174,7 +174,8 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
 /**
  * The quick actions every client offers mid-stream, named and ordered as the native dial has them
  * (`overlay_actions.rs`). End stream and End game ask twice, as there.
- * `data-pf-keys` keeps the menu's keys on the page rather than the host.
+ * `data-pf-keys` keeps the menu's keys and the controllers on the page rather than the host.
+ * Closed, it is `inert` while it fades, so a quick press after it is the game's and picks no row.
  *
  * By keys (`focus/engine.ts`): Back opened it and Back closes it, the arrows move between the rows
  * and up into the toolbar, Enter picks. Steered by focus, the row focused first is Disconnect, which keeps the game: a Back-then-Enter by
@@ -184,12 +185,14 @@ function QuickMenu({ screen, actions }: { screen: Extract<Screen, { kind: "strea
   const [armed, setArmed] = useState(false);
   const [endArmed, setEndArmed] = useState(false);
   const keysFirst = useForm().steer === "focus";
+  const open = useIsPresent();
   const item = "w-full justify-start";
   return (
     <Card
       role="menu"
       aria-label={m.browser_ring_menu_a11y()}
       data-pf-keys="local"
+      inert={!open}
       data-autofocus
       className="flex flex-col gap-1 bg-card/95 p-2"
     >

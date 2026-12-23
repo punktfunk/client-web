@@ -13,11 +13,13 @@
 //   data-autofocus     where focus starts on a screen: this element, or the first stop inside it
 //   data-focus-skip    not a stop, nor is anything inside
 //   data-focus-hold    while present, the controller is not the page's (a shortcut is recorded)
+//   data-pf-keys       `local`: the page's own over a stream. Keys on it stay here, and while one is
+//                      open so do the controllers (`pageHasPads`)
 //
 // `data-steer` on <html> says what is steering: `focus` after a key or a controller, `pointer`
 // after a mouse or a finger. Focus only moves by itself while it is `focus`.
 
-import { tvBack } from "@punktfunk/stream";
+import { pageHasPads, tvBack } from "@punktfunk/stream";
 import type { Actions, Screen } from "../types.ts";
 import { backFrom } from "./back.ts";
 import { around, aside, type Box, closest, type Direction, nearest } from "./nearest.ts";
@@ -243,22 +245,30 @@ export function installFocus(screen: () => Screen, actions: () => Actions): () =
   };
 
   // --- the controller --------------------------------------------------------------------------
-  /** The page's to read: in front, no stream forwarding the pads to its host, nothing recording. */
-  const padsOurs = () => {
+  const overStream = () => {
     const s = screen();
-    const streaming = s.kind === "streaming" || (s.kind === "settings" && s.streaming);
-    return s.kind !== "console" && !streaming && document.hasFocus() && !document.querySelector("[data-focus-hold]");
+    return s.kind === "streaming" || (s.kind === "settings" && s.streaming);
   };
 
+  /** The page's to read: in front, no stream forwarding the pads to its host, nothing recording. */
+  const padsOurs = () =>
+    screen().kind !== "console" &&
+    (!overStream() || pageHasPads()) &&
+    document.hasFocus() &&
+    !document.querySelector("[data-focus-hold]");
+
   const onPad = ({ key, down, repeat }: PadPress) => {
-    if (!down) return void send("keyup", key);
+    const at = document.activeElement as HTMLElement | null;
+    // With focus on the picture, a key sent there would be forwarded to the host as a keyboard's.
+    const onPicture = overStream() && !at?.closest(LOCAL_KEYS);
+    if (!down) return onPicture ? undefined : void send("keyup", key);
     const shown = steering();
     steer("focus");
-    if (key !== "Enter") return void send("keydown", key, repeat);
-    const stops = reach();
-    const at = document.activeElement as HTMLElement | null;
+    if (onPicture && key === "Escape") return void back();
+    if (!onPicture && key !== "Enter") return void send("keydown", key, repeat);
     // The first press after a mouse shows where focus is; nobody presses what they cannot see.
-    if (!shown || !at || adrift(at)) {
+    if (onPicture || !shown || !at || adrift(at)) {
+      const stops = reach();
       const show = current(stops) ?? recover(stops);
       if (show) focus(show);
       return;

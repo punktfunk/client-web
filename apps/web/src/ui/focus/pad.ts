@@ -36,11 +36,15 @@ const BUTTONS: ReadonlyArray<readonly [index: number, key: PadKey]> = [
   [15, "ArrowRight"],
 ];
 
+/** The other buttons a shortcut can hold: all but the triggers. */
+const PARTNERS = [2, 3, 4, 5, 8, 9, 10, 11, 16];
+
 const isArrow = (key: PadKey): boolean => key.startsWith("Arrow");
 
 export class PadKeys {
   private readonly down = new Set<PadKey>();
-  /** Held since before this began to listen: silent until released. */
+  /** Held since before this began to listen, or pressed as part of a shortcut: silent until
+   *  released. */
   private stale = new Set<PadKey>();
   private parked = false;
   /** Each pad's stick direction, by its place in the sample. */
@@ -59,7 +63,13 @@ export class PadKeys {
   step(now: number, pads: readonly PadSample[]): PadPress[] {
     const held = new Set<PadKey>();
     pads.forEach((pad, i) => {
-      for (const [index, key] of BUTTONS) if (pad.buttons[index]?.pressed) held.add(key);
+      // Select + A is a shortcut, not a press of A on whatever has focus.
+      const chord = PARTNERS.some((b) => pad.buttons[b]?.pressed);
+      for (const [index, key] of BUTTONS) {
+        if (!pad.buttons[index]?.pressed) continue;
+        held.add(key);
+        if (chord && !this.down.has(key)) this.stale.add(key);
+      }
       const stick = stickKey(pad.axes, this.sticks[i]);
       this.sticks[i] = stick;
       if (stick) held.add(stick);
