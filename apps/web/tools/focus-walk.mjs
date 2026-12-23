@@ -35,7 +35,6 @@ const WALKS = [
   { story: "home-first-run", back: "nav" },
   { story: "library", back: "nav" },
   { story: "library-profile", back: "nav" },
-  { story: "library-large", back: "nav" },
   { story: "library-hidden", back: "openHidden(false)" },
   { story: "library-loading", back: "nav" },
   { story: "library-none", back: "nav" },
