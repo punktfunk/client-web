@@ -384,6 +384,7 @@ const Tile = memo(function Tile({
 }): JSX.Element {
   const [loaded, setLoaded] = useState(false);
   const [enters] = useState(() => entering.current);
+  useEffect(() => (art ? undefined : actions.wantCover(entry)), [entry, art, actions]);
   return (
     <motion.li
       variants={TILE}
