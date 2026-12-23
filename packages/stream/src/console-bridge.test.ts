@@ -1,14 +1,13 @@
-// `console-bridge-vectors.json` is punktfunk's `clients/shared/console-bridge-vectors.json` at
-// 54c09c3544cb5f8a834b14e7689d057895adebad, copied verbatim; the Rust, Swift and Kotlin twins
-// replay the same file. Only `codes.push` runs here: `rust/host.rs` decodes a kind with
-// `bridge::Push::from_code`.
+// Punktfunk's `clients/shared/console-bridge-vectors.json`, read from the pinned checkout; the
+// Rust, Swift and Kotlin twins replay the same file. Only `codes.push` runs here: `rust/host.rs`
+// decodes a kind with `bridge::Push::from_code`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import { CONSOLE_PUSH } from "./console-bridge.ts";
 
-const vectors = JSON.parse(readFileSync(new URL("./console-bridge-vectors.json", import.meta.url), "utf8")) as {
+const vectors = sharedVectors("console-bridge-vectors.json") as {
   codes: { push: string[] };
 };
 

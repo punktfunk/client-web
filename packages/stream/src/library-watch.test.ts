@@ -1,6 +1,6 @@
 // The library watch over a scripted host, as punktfunk-core's `library_watch` tests run it.
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { refetcher, watchLibrary } from "./library-watch.ts";
 
@@ -57,6 +57,35 @@ test("a host without the route stops the watch", async () => {
       new AbortController().signal,
     );
     assert.equal(opens, 1, `${status}`);
+  }
+});
+
+test("only a 200 is a library: any other success is tried again", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const said = "id: 5\nevent: library.changed\ndata: {}\n\n";
+  for (const answer of [() => new Response(said, { status: 206 }), () => new Response(null, { status: 204 })]) {
+    const stop = new AbortController();
+    const status = answer().status;
+    const asked: number[] = [];
+    let changes = 0;
+    const watch = watchLibrary(
+      { open: async (since) => (asked.push(since), answer()), changed: () => void changes++, seen: () => {} },
+      3,
+      stop.signal,
+    );
+    const pass = async (ms: number) => {
+      t.mock.timers.tick(ms);
+      await new Promise((r) => setImmediate(r));
+    };
+    await pass(0);
+    assert.equal(changes, 0, `${status}: its body is no change`);
+    await pass(1000);
+    await pass(1999);
+    assert.deepEqual(asked, [3, 3], `${status}: from the same seq, after 1 s, then 2 s`);
+    await pass(1);
+    assert.equal(asked.length, 3, `${status}`);
+    stop.abort();
+    await watch;
   }
 });
 

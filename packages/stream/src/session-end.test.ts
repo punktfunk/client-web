@@ -1,15 +1,14 @@
-// `session-end-vectors.json` is punktfunk's `clients/shared/session-end-vectors.json` at
-// 54c09c3544cb5f8a834b14e7689d057895adebad, copied verbatim; core, Swift and Kotlin replay the
-// same file. Only `redial_cases` run here: the page reads a session's end from its close code
-// alone, and no code core reads as a lost link carries a typed close.
+// Punktfunk's `clients/shared/session-end-vectors.json`, read from the pinned checkout; core, Swift
+// and Kotlin replay the same file. `redial_cases` run here, `class_cases` in
+// `session-close.test.ts`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import { Redial } from "./session-end.ts";
 
 type Step = { at_ms: number; ev: "lost" | "streamed"; want_ms?: number | null };
-const vectors = JSON.parse(readFileSync(new URL("./session-end-vectors.json", import.meta.url), "utf8")) as {
+const vectors = sharedVectors("session-end-vectors.json") as {
   redial_cases: { name: string; steps: Step[] }[];
 };
 

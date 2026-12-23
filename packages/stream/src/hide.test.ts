@@ -1,10 +1,9 @@
-// `hide-for-me-vectors.json` is punktfunk's `clients/shared/hide-for-me-vectors.json` at
-// 72a227b6423ee1ced2ec09eca1433465015b1420, copied verbatim; the Rust, Swift and Kotlin twins
-// replay the same file. Every section runs here.
+// Punktfunk's `clients/shared/hide-for-me-vectors.json`, read from the pinned checkout; the Rust,
+// Swift and Kotlin twins replay the same file. Every section runs here.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import { fetchHidden, hideNotice, hideOffer, hideOutcome, hideRequest } from "./hide.ts";
 import { useEnglish } from "./words.testing.ts";
 
@@ -19,7 +18,7 @@ interface Vectors {
   set_hidden: { name: string; profile: string; id: string; hidden: boolean; path: string; body: unknown; reply: Answer; outcome: string; said: string | null }[];
   hidden_list: { name: string; profile: string; host: Record<string, Answer>; asked: string[]; ids: string[] | null }[];
 }
-const vectors = JSON.parse(readFileSync(new URL("./hide-for-me-vectors.json", import.meta.url), "utf8")) as Vectors;
+const vectors = sharedVectors("hide-for-me-vectors.json") as Vectors;
 
 test("the offer follows the shared vectors", () => {
   assert.ok(vectors.offer.length > 0);

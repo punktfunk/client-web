@@ -1,13 +1,13 @@
 // Which pad the host builds for the one in hand, across the three ways browsers name a pad.
-// `pad-usb-id-vectors.json` is punktfunk's `clients/shared/pad-usb-id-vectors.json` at
-// a46c840b87, with this page's answers in its `browser` column. Only that column runs here.
+// Punktfunk's `clients/shared/pad-usb-id-vectors.json`, read from the pinned checkout, holds this
+// page's answers in its `browser` column. Only that column runs here.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import { padKind } from "./input.ts";
 
-const { ids } = JSON.parse(readFileSync(new URL("./pad-usb-id-vectors.json", import.meta.url), "utf8")) as {
+const { ids } = sharedVectors("pad-usb-id-vectors.json") as {
   ids: { vid: string; pid: string; browser: string }[];
 };
 

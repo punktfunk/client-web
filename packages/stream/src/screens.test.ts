@@ -1,10 +1,10 @@
-// The Screen section. `screen-rows-vectors.json` is punktfunk's `clients/shared/screen-rows-vectors.json`
-// at 28c3121022d22a4b1780e7ba00acc1a1ed9c03d4, copied verbatim; the Rust, Swift and Kotlin twins
-// replay the same file. This page has no presets, so only `cases` runs here.
+// The Screen section. Punktfunk's `clients/shared/screen-rows-vectors.json`, read from the pinned
+// checkout; the Rust, Swift and Kotlin twins replay the same file. This page has no
+// presets, so only `cases` runs here.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import { screenCard, screenNote, screenRows, type ScreenTargets } from "./screens.ts";
 import { english, useEnglish } from "./words.testing.ts";
 
@@ -18,7 +18,7 @@ interface Case {
   note: Text;
   card: Text;
 }
-const { cases } = JSON.parse(readFileSync(new URL("./screen-rows-vectors.json", import.meta.url), "utf8")) as { cases: Case[] };
+const { cases } = sharedVectors("screen-rows-vectors.json") as { cases: Case[] };
 
 /** A vector's text slot as this page shows it: a host string as sent, a message in English. */
 const text = (t: Text): string | undefined => {

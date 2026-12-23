@@ -15,8 +15,9 @@
 
 use crate::abr::Abr;
 use crate::credential;
-use crate::recovery::{self, Ask, Asks, Freeze, Step};
+use crate::recovery::{self, Ask, Freeze, Step};
 use crate::transport::{send_feedback, WebTransportDatagrams};
+use punktfunk_core::client::FeedbackOut;
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode, Role};
 use punktfunk_core::error::PunktfunkError;
 use punktfunk_core::hud::{self, StatsSnapshot, StatsVerbosity};
@@ -38,11 +39,7 @@ use punktfunk_core::session::{MediaV2, Session};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{atomic::AtomicI64, Arc};
-use std::time::{Duration, Instant};
-
-/// One recovery ask per window, as every other client does: a burst of gaps must not storm the
-/// control stream, and the host coalesces further.
-const ASK_THROTTLE: Duration = Duration::from_millis(100);
+use std::time::Instant;
 
 /// Receipt stamps kept for timing a decode: about 2 s of frames at 120 Hz.
 const RECEIPTS: usize = 256;
@@ -118,8 +115,9 @@ struct Client {
     next_index: Option<u32>,
     /// A lost range not yet asked for (the throttle held it), widened by later gaps.
     pending_rfi: Option<(u32, u32)>,
-    /// The recovery ask the host has not answered yet, repeated as feedback datagrams.
-    asks: Asks,
+    /// The feedback datagrams: the recovery ask the host has not answered yet, which repeats once
+    /// per frame, and the levels each one carries.
+    asks: FeedbackOut,
     last_ask: Option<Instant>,
     /// This device's grants and seconds of access left, from `Welcome` and then each
     /// `AccessUpdate`; `access_seq` counts them so the page reads each once.
@@ -166,7 +164,7 @@ impl Client {
             freeze: Freeze::default(),
             next_index: None,
             pending_rfi: None,
-            asks: Asks::default(),
+            asks: FeedbackOut::default(),
             last_ask: None,
             grants: 0,
             access_secs: 0,
@@ -271,6 +269,8 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
                 refresh_mhz: 0,
             },
             exclude_codecs: 0,
+            // Set, it asks for HDR or SDR in place of a mode.
+            hdr: None,
             // The page shows the mode it asks for; it renders at no scale above it.
             view: None,
             // The page can't measure its glass or its monitor and never sent a size: the host
@@ -578,6 +578,7 @@ pub unsafe extern "C" fn pf_session_hello(
             platform: None,
             // A browser has no client certificate; it moves its key over the token exchange.
             rollover: None,
+            vr: None,
         });
         c.pending = 0;
         c.fps = fps;
@@ -767,6 +768,7 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
                 if r.accepted {
                     c.width = r.mode.width;
                     c.height = r.mode.height;
+                    c.asks.set_refresh(r.mode.refresh_hz);
                     if let Some(abr) = c.abr.as_mut() {
                         abr.on_mode(r.mode);
                     }
@@ -879,7 +881,8 @@ fn on_server_hello(c: &mut Client, server: ServerHello) {
     c.freeze = Freeze::default();
     c.next_index = None;
     c.pending_rfi = None;
-    c.asks = Asks::default();
+    c.asks = FeedbackOut::default();
+    c.asks.set_refresh(welcome.mode.refresh_hz);
     // The media arrives unsealed: WebTransport already encrypts it.
     let media = MediaV2 {
         clock_origin_ns: server.clock_origin_ns,
@@ -997,19 +1000,12 @@ pub extern "C" fn pf_session_pump() -> u32 {
         let now = Instant::now();
         let dropped = session.stats().frames_dropped;
         let want_keyframe = freeze.step(false, |g| g.poll(dropped, now));
-        let throttled = last_ask.is_some_and(|t| now.duration_since(t) < ASK_THROTTLE);
-        if !throttled {
-            if let Some(ask) = recovery::take_ask(want_keyframe, pending_rfi) {
-                *last_ask = Some(now);
-                send_feedback(&asks.ask(ask, now));
-                // A range too wide for RFI asks for a keyframe too, and that one is a loss's.
-                if let (Ask::Keyframe, Some(abr)) = (ask, abr.as_mut()) {
-                    abr.on_keyframe_ask(want_keyframe && freeze.starved());
-                }
-            }
-        }
-        if let Some(again) = asks.resend(now) {
-            send_feedback(&again);
+        let ask = recovery::pump_asks(want_keyframe, pending_rfi, last_ask, asks, now, |fb| {
+            send_feedback(fb);
+        });
+        // A range too wide for RFI asks for a keyframe too, and that one is a loss's.
+        if let (Some(Ask::Keyframe), Some(abr)) = (ask, abr.as_mut()) {
+            abr.on_keyframe_ask(want_keyframe && freeze.starved());
         }
         if let Some(abr) = abr.as_mut() {
             let drops = u64::from(crate::transport::pf_rx_dropped());
@@ -1055,7 +1051,7 @@ pub extern "C" fn pf_gate_no_output() {
         let now = Instant::now();
         if c.freeze.step(true, |g| g.on_no_output(now)) && c.phase == Phase::Live {
             c.last_ask = Some(now);
-            send_feedback(&c.asks.ask(Ask::Keyframe, now));
+            send_feedback(&c.asks.ask(None, true, now));
             if let Some(abr) = c.abr.as_mut() {
                 abr.on_keyframe_ask(c.freeze.starved());
             }
@@ -1075,7 +1071,7 @@ pub extern "C" fn pf_request_keyframe() {
         c.pending_rfi = None;
         if c.phase == Phase::Live {
             c.last_ask = Some(now);
-            send_feedback(&c.asks.ask(Ask::Keyframe, now));
+            send_feedback(&c.asks.ask(None, true, now));
             if let Some(abr) = c.abr.as_mut() {
                 abr.on_keyframe_ask(c.freeze.starved());
             }

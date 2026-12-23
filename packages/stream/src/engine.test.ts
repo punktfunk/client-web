@@ -642,6 +642,13 @@ test("a host's own close, a typed close and the player's leave are never rediale
   assert.notEqual(left.engine.current.kind, "starting");
 });
 
+test("a close after the page's own disconnect says nothing", () => {
+  const { engine, mod } = streaming();
+  engine.disconnect();
+  close(mod, 0);
+  assert.deepEqual(engine.current, { kind: "idle" });
+});
+
 test("only a 401 at sign-in reads as a forgotten pairing", async () => {
   const fetched = globalThis.fetch;
   const device = { spki: async () => "", sign: async () => new Uint8Array(64) };

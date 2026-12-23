@@ -1,11 +1,11 @@
-// Which library this page asks a host for. `library-profile-vectors.json` is punktfunk's
-// `clients/shared/library-profile-vectors.json` at 72a227b6423e,
-// copied verbatim; the Rust, Swift and Kotlin twins replay the same file. Replayed through the
-// real `Host`, so the paths are the ones the generated client asks.
+// Which library this page asks a host for. Punktfunk's
+// `clients/shared/library-profile-vectors.json`, read from the pinned checkout; the Rust, Swift and
+// Kotlin twins replay the same file. Replayed through the real `Host`, so the paths are the ones
+// the generated client asks.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 
 const store = new Map<string, string>();
 globalThis.localStorage = {
@@ -21,7 +21,7 @@ interface Case {
   host: Record<string, { status: number; body: unknown }>;
   expect: { asked: string[]; as: string | null; ids: string[] | null; event_seq?: number | null };
 }
-const { cases } = JSON.parse(readFileSync(new URL("./library-profile-vectors.json", import.meta.url), "utf8")) as { cases: Case[] };
+const { cases } = sharedVectors("library-profile-vectors.json") as { cases: Case[] };
 
 const ORIGIN = "https://desk.example:47990";
 const signer = { spki: async () => "", sign: async () => new Uint8Array(64).fill(1) };

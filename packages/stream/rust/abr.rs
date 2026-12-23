@@ -6,10 +6,10 @@
 //! session's counters and the host's acks drive it. Each tick sends the host the report windows
 //! it closes, and the link rate and shape it moves, as feedback datagrams.
 
-use crate::recovery::Asks;
 use punktfunk_core::abr::feed::{Facts, Feed, Inputs};
 use punktfunk_core::abr::Action;
 use punktfunk_core::audio::{plan_audio_budget, AudioLayout, AudioTier};
+use punktfunk_core::client::FeedbackOut;
 use punktfunk_core::config::Mode;
 use punktfunk_core::hud::RateCut;
 use punktfunk_core::packet::USER_FLAG_REPEAT;
@@ -192,7 +192,7 @@ impl Abr {
         &mut self,
         session: &mut Session,
         ring_drops: u64,
-        asks: &mut Asks,
+        asks: &mut FeedbackOut,
         send: impl FnMut(u32) -> bool,
         feedback: impl FnMut(&Feedback),
     ) {
@@ -237,7 +237,7 @@ struct Unsent {
 /// each go out as a feedback datagram; `asks` keeps them as levels for every later one.
 fn apply(
     actions: Vec<Action>,
-    asks: &mut Asks,
+    asks: &mut FeedbackOut,
     mut send: impl FnMut(u32) -> bool,
     mut feedback: impl FnMut(&Feedback),
 ) -> Unsent {
@@ -275,8 +275,10 @@ fn apply(
                 }
             }
             Action::Shape(shape) => {
-                if let Some(fb) = asks.shape(shape) {
-                    feedback(&fb);
+                // The page sends no datagram per frame for a new shape to ride on.
+                if asks.again().shape != shape {
+                    asks.shape(shape);
+                    feedback(&asks.again());
                 }
             }
             // Only a burst raises these; the page asks for none.
@@ -353,7 +355,7 @@ mod tests {
         let mut sent = Vec::new();
         let open = apply(
             actions.clone(),
-            &mut Asks::default(),
+            &mut FeedbackOut::default(),
             |kbps| {
                 sent.push(kbps);
                 true
@@ -368,7 +370,7 @@ mod tests {
                 probes: 1
             }
         );
-        let closed = apply(actions, &mut Asks::default(), |_| false, |_| {});
+        let closed = apply(actions, &mut FeedbackOut::default(), |_| false, |_| {});
         assert_eq!(
             closed,
             Unsent {
@@ -398,7 +400,7 @@ mod tests {
             Action::LinkRate(800_000),
             Action::LinkRate(800_000),
         ];
-        let mut asks = Asks::default();
+        let mut asks = FeedbackOut::default();
         let mut sent = Vec::new();
         apply(actions, &mut asks, |_| true, |fb| sent.push(*fb));
         let window = Feedback {
@@ -422,7 +424,7 @@ mod tests {
             vec![window, Feedback { shape: 1, ..window }, levels],
             "one datagram each, none of them an ask"
         );
-        let rfi = asks.ask(crate::recovery::Ask::Rfi(3, 5), Instant::now());
+        let rfi = asks.ask(Some((3, 5)), false, Instant::now());
         let asked = Feedback {
             ask: 1,
             invalidate: Some((3, 5)),
