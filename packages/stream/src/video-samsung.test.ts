@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { PunktfunkModule } from "./emscripten.ts";
+import type { VideoStats } from "./video.ts";
 import { useEnglish } from "./words.testing.ts";
 
 useEnglish();
@@ -60,12 +61,13 @@ test("only a set whose toolkit has the player gets it", () => {
 
 test("the page is see-through while the player has its element, and as before after", () => {
   const calls: string[] = [];
-  let onFrame: ((now: number, frame: { mediaTime: number }) => void) | undefined;
+  let onFrame: ((now: number, frame: { mediaTime: number; presentedFrames: number }) => void) | undefined;
   const video = {
     id: "",
     style: {},
     requestVideoFrameCallback: (f: typeof onFrame) => (onFrame = f),
-    getVideoPlaybackQuality: () => ({ totalVideoFrames: 9, droppedVideoFrames: 2 }),
+    // The set never answers this before the track is open.
+    getVideoPlaybackQuality: () => assert.fail("the video element was asked for its frame counts"),
     removeAttribute: (name: string) => calls.push(`remove ${name}`),
     load: () => calls.push("load"),
     remove: () => calls.push("gone"),
@@ -79,11 +81,14 @@ test("the page is see-through while the player has its element, and as before af
     assert.equal(video.id, "pf-player");
     assert.equal(canvas.style.opacity, "0");
     assert.equal(document.body.style.background, "transparent");
-    onFrame!(0, { mediaTime: 0.5 });
+    const stats = () => (page.engine as unknown as { video: { snapshot(): VideoStats } }).video.snapshot();
+    assert.deepEqual([stats().decoded, stats().dropped], [0, 0], "nothing shown yet");
+    onFrame!(0, { mediaTime: 0.5, presentedFrames: 3 });
     assert.deepEqual(page.calls, ["on 1", "shown 0.5"]);
+    assert.deepEqual([stats().decoded, stats().dropped], [3, 0], "three composed");
     page.mod.__pfPlayer!.detach();
     assert.deepEqual(calls, ["placed", "remove src", "load", "gone"]);
-    onFrame!(0, { mediaTime: 0.6 });
+    onFrame!(0, { mediaTime: 0.6, presentedFrames: 4 });
     assert.equal(page.calls.length, 2, "a frame of a destroyed player is not reported");
     (page.engine as unknown as { video: { close(): void } }).video.close();
     assert.equal(page.calls.at(-1), "on 0");

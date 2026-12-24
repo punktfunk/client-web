@@ -72,6 +72,10 @@ export class SamsungVideo implements VideoSink {
   private codec = 0;
   private width = 0;
   private height = 0;
+  /** Pictures the player composed, as the frame callback last said. The video element is never
+   *  asked: `getVideoPlaybackQuality` does not return while the track is not open, and the
+   *  page stays blocked. */
+  private composed = 0;
 
   constructor(
     private readonly mod: PunktfunkModule,
@@ -107,8 +111,10 @@ export class SamsungVideo implements VideoSink {
     Object.assign(video.style, { position: "absolute", inset: "0", width: "100%", height: "100%", objectFit: "contain" });
     this.canvas.before(video);
     this.video = video;
+    this.composed = 0;
     const shown: VideoFrameRequestCallback = (_now, frame) => {
       if (this.video !== video) return;
+      this.composed = frame.presentedFrames;
       this.mod._pf_player_shown?.(frame.mediaTime, Date.now());
       video.requestVideoFrameCallback(shown);
     };
@@ -139,14 +145,13 @@ export class SamsungVideo implements VideoSink {
   /** SDR is all this player is offered for. */
   setDynamicRange(): void {}
 
+  /** `dropped` stays 0: the callback runs a few times a second on a TV, so it cannot count them. */
   snapshot(): VideoStats {
-    const quality = this.video?.getVideoPlaybackQuality();
-    const decoded = quality?.totalVideoFrames ?? 0;
     return {
       codec: this.codec,
-      submitted: decoded,
-      decoded,
-      dropped: quality?.droppedVideoFrames ?? 0,
+      submitted: this.composed,
+      decoded: this.composed,
+      dropped: 0,
       errors: 0,
       held: 0,
       uploadMs: 0,
