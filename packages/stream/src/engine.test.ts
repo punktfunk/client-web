@@ -117,6 +117,7 @@ function engineIn(kind: "needs-pairing" | "ready", bridge?: string, origin = ORI
     _pf_close_token_len: (code: number) => TOKEN_AT.get(code)?.[1] ?? 0,
     _pf_close_class: (code: number) => CLASSES[code] ?? 7,
     _pf_quit_close_code: () => 0x51,
+    _pf_unlock_bridged: () => 0,
     stringToNewUTF8: () => 0,
     _malloc: () => 0,
     _free: () => {},
@@ -735,7 +736,7 @@ test("a paired host without a pass is renewed once before the dial", async (t: T
   t.after(() => Reflect.deleteProperty(globalThis, "localStorage"));
   const { engine } = engineIn("ready", "w/abc", origin);
   let renewals = 0;
-  Object.assign(engine, { host: { renewPass: async () => void renewals++ } });
+  Object.assign(engine, { host: { asksPin: () => false, renewPass: async () => void renewals++ } });
   const before = dialled.length;
   engine.startStream({ width: 1280, height: 720 });
   assert.equal(dialled.length, before, "nothing dialled while the pass is asked for");
@@ -769,6 +770,68 @@ test("an unlock goes to wasm with its dial, wiped from the page's heap and never
   assert.ok(!calls.includes("_pf_console_unlock"), "the console's prompt is not asked for one");
 });
 
+/** `mod` holding an unlock as `rust/unlock.rs` does, for the profiles `asksPin` knows: what is
+ *  held now, and whether it is a PIN. */
+function holding(engine: object, mod: Record<string, unknown>, pins: string[] = []) {
+  const held: { unlock: { pin: number } | null } = { unlock: null };
+  Object.assign(engine, { host: { asksPin: (id: string) => pins.includes(id), renewPass: async () => {} } });
+  Object.assign(mod, {
+    _pf_session_unlock: (_p: number, _len: number, _stay: number, pin: number) => ((held.unlock = { pin }), 1),
+    _pf_console_unlock: (pin: number) => ((held.unlock = { pin }), 1),
+    _pf_unlock_bridged: () => {
+      if (!held.unlock || held.unlock.pin) return 0;
+      held.unlock = null;
+      return 1;
+    },
+  });
+  return held;
+}
+const APP_ONLY = "This profile can't be opened in a browser. Open it in the Punktfunk app.";
+
+test("a password typed while WebTransport is pending never reaches the bridge", (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // The web shell's prompt, then the console's own, which hands its secret over inside wasm.
+  for (const unlock of [{ secret: "hunter2" }, undefined]) {
+    const origin = `https://page.example/h/password-${unlock ? "web" : "console"}`;
+    const { engine, mod } = engineIn("ready", "w/abc", origin);
+    const held = holding(engine, mod);
+    const before = dialled.length;
+    engine.startStream({ width: 1280, height: 720, profile: "mia", ...(unlock ? { unlock } : {}) });
+    assert.deepEqual(held.unlock, { pin: 0 });
+    assert.equal(engine.bridged, false, "nothing says yet that the bridge is needed");
+    t.mock.timers.tick(3000);
+    assert.deepEqual(dialled.slice(before), ["https://192.168.1.21:9778/pf2"], "the bridge is not dialled");
+    assert.equal(held.unlock, null, "wiped");
+    assert.deepEqual(engine.current, { kind: "error", origin, message: APP_ONLY });
+  }
+});
+
+test("a page that only has the bridge says so before it takes a password", (t: TestContext) => {
+  t.after(() => Object.assign(globalThis, { WebTransport: FakeTransport }));
+  Reflect.deleteProperty(globalThis, "WebTransport");
+  const origin = "https://page.example/h/bridge-only";
+  const { engine, mod } = engineIn("ready", "w/abc", origin);
+  const held = holding(engine, mod);
+  assert.equal(engine.bridged, true);
+  const before = dialled.length;
+  engine.startStream({ width: 1280, height: 720, profile: "mia", unlock: { secret: "hunter2" } });
+  assert.equal(dialled.length, before, "a caller that asked anyway dials nothing");
+  assert.equal(held.unlock, null);
+  assert.deepEqual(engine.current, { kind: "error", origin, message: APP_ONLY });
+  assert.equal(engineIn("ready").engine.bridged, false, "no bridge to go over");
+});
+
+test("a locked profile's PIN still goes over the bridge", (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { engine, mod } = engineIn("ready", "w/abc", "https://page.example/h/pin");
+  const held = holding(engine, mod, ["kid"]);
+  engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "2468" } });
+  t.mock.timers.tick(3000);
+  assert.equal(dialled.at(-1), BRIDGED);
+  assert.deepEqual(held.unlock, { pin: 1 }, "held for the bridge's Hello");
+  assert.equal(engine.current.kind, "starting");
+});
+
 test("a dial without an unlock takes what the console's prompt typed", () => {
   const { engine, calls } = engineIn("ready");
   engine.startStream({ width: 1280, height: 720, profile: "kid" });
@@ -778,7 +841,7 @@ test("a dial without an unlock takes what the console's prompt typed", () => {
 
 test("a profile-locked close asks for the unlock, and the prompt's dial starts from it", () => {
   const { engine, mod } = engineIn("ready");
-  const host = {};
+  const host = { asksPin: () => false };
   Object.assign(engine, { host });
   engine.startStream({ width: 1280, height: 720, profile: "kid" });
   refuse(mod, LOCKED, "");
@@ -802,7 +865,7 @@ test("a host that never answers a dial is unreachable; one that says Pending hol
   t.mock.method(performance, "now", () => now);
   const dialled = (pending: number) => {
     const { engine, mod } = engineIn("ready");
-    Object.assign(engine, { host: {} });
+    Object.assign(engine, { host: { asksPin: () => false } });
     const closes: (number | undefined)[] = [];
     Object.assign(mod, {
       _pf_session_phase: () => 1,
@@ -841,7 +904,7 @@ test("the prompt's dial has its own budget, however long the typing took", (t: T
   let now = 1000;
   t.mock.method(performance, "now", () => now);
   const { engine, mod } = engineIn("ready");
-  Object.assign(engine, { host: {} });
+  Object.assign(engine, { host: { asksPin: () => false } });
   Object.assign(mod, { _pf_session_phase: () => 1, _pf_session_pending: () => 0 });
   const tick = () => (engine as unknown as { updateSession(): void }).updateSession();
   engine.startStream({ width: 1280, height: 720, profile: "kid", unlock: { secret: "1111" } });

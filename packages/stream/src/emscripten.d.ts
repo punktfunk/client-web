@@ -16,6 +16,9 @@
  * a carrier says nothing more — no feed call, and a pending `open` never settles.
  */
 export interface Carrier {
+  /** Whether it ends at the host itself. The page server reads what its bridge carries, so an
+   *  account password goes out only on a direct one. */
+  readonly direct: boolean;
   /** Dial. Resolves once the session is open; rejects with why. Throws when the browser refuses
    *  to dial at all. */
   open(): Promise<void>;
@@ -42,8 +45,8 @@ export interface PunktfunkModule {
   _pf_console_pad(buttons: number, lx: number, ly: number): void;
   _pf_console_phase(phase: number, ptr: number, len: number): void;
   /** Move what the console's prompt typed for its last `Launch` into the session, for that
-   *  launch's `Hello`. `1` when it typed one. */
-  _pf_console_unlock?(): number;
+   *  launch's `Hello`. `1` when it typed one. `pin`: the profile asks for its PIN. */
+  _pf_console_unlock?(pin: number): number;
   _pf_console_state(): number;
   /** What a cost sweep leaves out: bit 0 the blur behind chrome, bit 1 motion, bit 2 the idle
    *  frame cap. `0` restores. */
@@ -97,8 +100,11 @@ export interface PunktfunkModule {
   /** This page asks for a profile's PIN or password, so `Hello` offers the unlock. */
   _pf_session_prompts?(on: number): void;
   /** The secret the next `Hello` sends after itself: `len` bytes of UTF-8 at `ptr`, and whether
-   *  to stay signed in. `0` when the wire refuses it. */
-  _pf_session_unlock?(ptr: number, len: number, stay: number): number;
+   *  to stay signed in. `pin` marks a profile's PIN; anything else is an account password,
+   *  which only a direct connection sends. `0` when the wire refuses it. */
+  _pf_session_unlock?(ptr: number, len: number, stay: number, pin: number): number;
+  /** Wipe an account password held for a dial that goes over the bridge. `1` when one was. */
+  _pf_unlock_bridged(): number;
   /** `Pending` frames since `Hello`: the host admitted this device and holds the dial. */
   _pf_session_pending?(): number;
   /** Drain the ring and hand each finished access unit to the page. Returns how many. */

@@ -229,6 +229,7 @@ Rust owns the protocol; TypeScript owns the browser. The library owns everything
 | `rust/audio.rs` | The Opus plane: demuxed off the ring, RED-rebuilt, released in order. |
 | `rust/input.rs` | Keys, pointer and pads out as core's `InputEvent`s and gamepad snapshots. |
 | `rust/credential.rs` | The device key's protocol half: SPAKE2 role A, and the per-session signature. |
+| `rust/unlock.rs` | A typed unlock until its dial sends it. An account password never goes over the page server's bridge. |
 | `rust/ecdsa.rs` | WebCrypto's raw `r \|\| s` against the DER the host speaks. |
 | `src/engine.ts` | **The library's surface.** `Engine.create()`, the state machine, the verbs. Facts, never wording. |
 | `src/index.ts` | What the package exports. |

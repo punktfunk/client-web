@@ -83,6 +83,16 @@ unsafe extern "C" {
     /// The connection's smoothed round trip in µs, `0` when the browser reports none. Each call
     /// also asks for a fresh reading, which the next call returns.
     fn pf_wt_rtt_us() -> u32;
+    /// `1` when the installed carrier reaches the host itself, `0` for the page server's bridge
+    /// and with no carrier.
+    fn pf_wt_direct() -> i32;
+}
+
+/// Whether what this session writes reaches the host with nobody between who can read it. Asked
+/// of the carrier that is about to take the bytes, so a fallback can't leave it stale.
+pub fn direct() -> bool {
+    // SAFETY: no arguments and no memory handed across.
+    unsafe { pf_wt_direct() == 1 }
 }
 
 /// See [`pf_wt_rtt_us`].

@@ -278,17 +278,16 @@ pub unsafe extern "C" fn pf_console_phase(phase: u32, ptr: *const u8, len: u32) 
 }
 
 /// Move what the shell's prompt typed for the `Launch` it last raised into the session, for
-/// that launch's `Hello`. `1` when it typed one. The secret never crosses into the page.
+/// that launch's `Hello`. `1` when it typed one. The secret never crosses into the page. `pin`:
+/// the launch's profile asks for its PIN, not an account password.
 #[unsafe(no_mangle)]
-pub extern "C" fn pf_console_unlock() -> i32 {
+pub extern "C" fn pf_console_unlock(pin: i32) -> i32 {
     let unlock = APP.with(|a| {
         let app = a.borrow();
         app.as_ref()
             .and_then(|app| app.handles.console.take_unlock())
     });
-    let held = unlock.is_some();
-    crate::session::hold_unlock(unlock);
-    i32::from(held)
+    i32::from(crate::unlock::hold(unlock, pin != 0))
 }
 
 /// What the shell shows, as bits: 1 it is off screen for a stream, 2 a launch hold keeps it over

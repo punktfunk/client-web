@@ -297,7 +297,9 @@ export interface StreamOptions {
   /** The id of the profile to play as; unset lets the host pick (`profiles.ts`). */
   profile?: string;
   /** What opens that profile, as the prompt took it (`unlock.ts`): sent once, behind this
-   *  dial's `Hello`, and not kept. Unset sends what the console's own prompt typed, if any. */
+   *  dial's `Hello`, and not kept. Unset sends what the console's own prompt typed, if any. An
+   *  account password goes out only on a direct connection: a dial that ends up on the page
+   *  server's bridge wipes it and ends in `error`. */
   unlock?: { secret: string; stay?: boolean };
 }
 
@@ -706,7 +708,7 @@ export class Engine {
     if (!this.origin || (this.state.kind !== "ready" && this.state.kind !== "profile-locked")) return;
     // The unlock goes to wasm now and is not kept: a restart or a redirect dials without it.
     const { unlock, ...stream } = opts;
-    this.unlocking = this.holdUnlock(unlock);
+    this.unlocking = this.holdUnlock(unlock, this.host?.asksPin(stream.profile) ? 1 : 0);
     this.refused = 0;
     this.fellBackFrom = 0;
     this.redial = new Redial();
@@ -718,14 +720,15 @@ export class Engine {
   }
 
   /** Hand the next `Hello` its unlock: `given`, else what the console's prompt typed for this
-   *  launch. This page's copy in the wasm heap is wiped. True when one is held. */
-  private holdUnlock(given: StreamOptions["unlock"]): boolean {
-    if (!given) return this.mod._pf_console_unlock?.() === 1;
+   *  launch. `pin`: the profile asks for its PIN, so this is no account password. This page's
+   *  copy in the wasm heap is wiped. True when one is held. */
+  private holdUnlock(given: StreamOptions["unlock"], pin: 0 | 1): boolean {
+    if (!given) return this.mod._pf_console_unlock?.(pin) === 1;
     const bytes = new TextEncoder().encode(given.secret);
     const p = this.mod._malloc(bytes.length);
     try {
       this.mod.HEAPU8.set(bytes, p);
-      return this.mod._pf_session_unlock?.(p, bytes.length, given.stay ? 1 : 0) === 1;
+      return this.mod._pf_session_unlock?.(p, bytes.length, given.stay ? 1 : 0, pin) === 1;
     } finally {
       this.mod.HEAPU8.fill(0, p, p + bytes.length);
       bytes.fill(0);
@@ -1235,6 +1238,27 @@ export class Engine {
     });
   }
 
+  /** The bridge of this page's server, when the target has one. */
+  private get bridge(): string | undefined {
+    return typeof this.target === "object" ? this.target?.bridge : undefined;
+  }
+
+  /** The carrier a dial of `origin` tries first. No plane address means a stranger outside the
+   *  server's network, whom only the bridge carries. */
+  private firstCarrier(origin: string): CarrierKind {
+    const pin = this.opts.carrier;
+    const wt =
+      this.planeHost !== "" &&
+      (pin === "wt" || (!pin && "WebTransport" in globalThis && carrierHint.get(origin) !== "ws"));
+    return wt ? "wt" : "ws";
+  }
+
+  /** The next dial goes over the page server's bridge, which reads what it carries: a profile
+   *  that asks for its account password can't be opened then, so don't prompt for one. */
+  get bridged(): boolean {
+    return !!this.origin && !!this.bridge && this.firstCarrier(this.origin) === "ws";
+  }
+
   /** Open the plane. Only after `onDeviceReady`: the wasm side must already hold the key's SPKI.
    *  A paired host whose pass this page lacks gets one renewal first, which the bridge shows. The
    *  host's answer is due within `DIAL_BUDGET_MS` of the carrier's dial, the bridge's included. */
@@ -1242,9 +1266,8 @@ export class Engine {
     const origin = this.origin;
     if (!origin || !this.plane) return;
     const fp = pf.hosts.fingerprint(origin);
-    const bridge = typeof this.target === "object" ? this.target?.bridge : undefined;
     const host = this.host;
-    if (!renewed && host && fp && bridge && !passFor(fp)) {
+    if (!renewed && host && fp && this.bridge && !passFor(fp)) {
       // Without a pass the bridge carries a paired device in the pairing pool, closed at 3 min.
       // Any dial (stream, PIN, knock) resumes, unless the connect moved on meanwhile.
       const [epoch, kind] = [this.epoch, this.state.kind];
@@ -1257,19 +1280,16 @@ export class Engine {
     // door's seat answers on its own port of the same address.
     const port = this.seatPlane?.port ?? this.plane.port;
     const hash = this.seatPlane?.certHash ?? this.plane.cert_hash_sha256;
-    const pin = this.opts.carrier;
-    // No plane address: a stranger outside the server's network, whom only the bridge carries.
-    const wt =
-      this.planeHost !== "" &&
-      (pin === "wt" || (!pin && "WebTransport" in globalThis && carrierHint.get(origin) !== "ws"));
     this.dialBy = performance.now() + DIAL_BUDGET_MS;
-    this.openCarrier(wt ? "wt" : "ws", port, hash);
+    this.openCarrier(this.firstCarrier(origin), port, hash);
   }
 
   /**
    * Dial `kind` and install it where the glue's shims reach it. A WebTransport that the browser
    * refuses, that never opens, or that stays silent for `WT_SILENCE_MS` gives way to the page
    * server's bridge when the target has one; the carrier that opens is remembered for the origin.
+   * An account password typed for this dial never goes to the bridge: it is wiped, and the dial
+   * ends saying so.
    */
   private openCarrier(kind: CarrierKind, port: number, hash: string): void {
     const origin = this.origin;
@@ -1278,9 +1298,14 @@ export class Engine {
     // pairing ceremony, before the host's own close lands — must not inherit its control stream.
     this.mod._pf_wt_close?.();
     clearTimeout(this.silence);
-    const bridge = typeof this.target === "object" ? this.target?.bridge : undefined;
+    const bridge = this.bridge;
     const fallback = kind === "wt" && bridge && this.opts.carrier !== "wt" ? () => this.openCarrier("ws", port, hash) : null;
     this.fallback = fallback;
+    if (kind === "ws" && this.mod._pf_unlock_bridged() === 1 && bridge) {
+      this.pendingStream = null;
+      this.stopSession();
+      return this.set({ kind: "error", origin, message: words.close_unlock_from_browser() });
+    }
     const carrier =
       kind === "wt"
         ? new WtCarrier(this.feed, `https://${this.planeHost}:${port}/pf2`, hash)
