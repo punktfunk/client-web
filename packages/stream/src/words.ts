@@ -63,6 +63,7 @@ export interface Words {
   browser_reply_unreadable(): string;
   browser_udp_unreachable(p: { port: number | string }): string;
   reject_host_power(): string;
+  close_unlock_from_browser(): string;
   reject_access_expired(): string;
   reject_approval_timeout(): string;
   console_ended_game_exited(): string;

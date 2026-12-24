@@ -1461,10 +1461,12 @@ class App {
   // (`unlock.ts`).
 
   /** Dial as `row`, behind the prompt when it needs an unlock. A profile the list dropped
-   *  dials as it stands, and the host answers for it. */
+   *  dials as it stands, and the host answers for it. An account password is not asked for when
+   *  the dial goes over the page server's bridge, which must not carry one. */
   private dialOrPrompt(gate: Gate, row: ListedProfile | undefined, id: string | undefined): void {
     const form = row ? unlockForm(unlockNeed(row["unlock"])) : null;
     if (!row || !form) return this.dial(gate.play?.entry, id);
+    if (form === "password" && this.engine.bridged) return this.gateFailed(gate, m.close_unlock_from_browser());
     gate.unlock = row.id;
     this.gateShow(gate, { kind: "unlock", origin: gate.origin, host: this.nameOf(gate.origin), name: row.display_name, form });
   }
@@ -1478,7 +1480,8 @@ class App {
   /**
    * The host closed `dial` as `profile-locked`: the prompt, with its sentence when it refused
    * what was typed. The form is the profile's fresh row's, the password when the list names
-   * none. A dial that named no profile has nothing to prompt for, and says so.
+   * none. A dial that named no profile has nothing to prompt for, and says so, as does one over
+   * the page server's bridge to a profile that wants its account password.
    */
   private async reprompt(origin: string, host: Host, dial: Play | null, said?: string): Promise<void> {
     let rows: ReadonlyArray<ListedProfile> | null = null;
@@ -1498,8 +1501,11 @@ class App {
       rows: rows ?? [],
       screen: { kind: "error", head: m.dial_stream_start_failed(), text: sentence(said ?? m.reject_profile_locked()) },
     };
-    if (id) {
-      const form = (row ? unlockForm(unlockNeed(row["unlock"])) : null) ?? "password";
+    const listed = row ? unlockForm(unlockNeed(row["unlock"])) : null;
+    if (listed === "password" && this.engine.bridged) {
+      gate.screen = { kind: "error", head: m.dial_stream_start_failed(), text: m.close_unlock_from_browser() };
+    } else if (id) {
+      const form = listed ?? "password";
       gate.unlock = id;
       gate.screen = { kind: "unlock", origin, host: this.nameOf(origin), name: row?.display_name ?? id, form, ...(said ? { error: sentence(said) } : {}) };
     }

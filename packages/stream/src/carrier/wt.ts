@@ -6,6 +6,7 @@ import { hexBytes } from "../tunnel.ts";
 import type { Feed } from "./feed.ts";
 
 export class WtCarrier implements Carrier {
+  readonly direct = true;
   private wt: WebTransport | null = null;
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private ctl: WritableStreamDefaultWriter<Uint8Array> | null = null;

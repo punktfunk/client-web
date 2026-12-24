@@ -36,6 +36,7 @@ export function bridgeUrl(bridge: string, port: number, certHash: string, page =
 }
 
 export class WsCarrier implements Carrier {
+  readonly direct = false;
   private ws: WebSocket | null = null;
   private live = false;
   private ctl = false;

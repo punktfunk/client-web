@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { sharedVectors } from "./checkout.testing.ts";
+import { Host } from "./host.ts";
 import { afterRefusal, passwordProblem, pinDigits, unlockForm, unlockGate, unlockNeed, type UnlockNeed } from "./unlock.ts";
 
 interface Vectors {
@@ -57,4 +58,17 @@ test("a password the wire refuses says why", () => {
   assert.equal(passwordProblem("é".repeat(257)), "too_long", "counted in UTF-8 bytes");
   assert.equal(passwordProblem("a\0b"), "bad_char");
   assert.equal(passwordProblem("a\ud800b"), "bad_char");
+});
+
+test("only a profile its row lists with a PIN asks for one; all else counts as a password", async () => {
+  const signer = {} as ConstructorParameters<typeof Host>[2];
+  const at = () => new Host("https://pins.example", "cd".repeat(32), signer);
+  const host = at();
+  assert.equal(host.asksPin("kid"), false, "nothing listed yet");
+  const rows = [["kid", "pin"], ["ada", "pin_key"], ["mia", "password"], ["jan", "key"], ["guest", "none"], ["old", undefined]];
+  Object.assign(host, { run: async () => rows.map(([id, unlock]) => ({ id, unlock })) });
+  await host.profiles();
+  const pins = [...rows.map(([id]) => id), "gone", undefined].filter((id) => host.asksPin(id));
+  assert.deepEqual(pins, ["kid", "ada"]);
+  assert.equal(at().asksPin("kid"), true, "a reconnect's new Host knows the rows");
 });

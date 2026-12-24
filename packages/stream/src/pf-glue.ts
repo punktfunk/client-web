@@ -86,6 +86,11 @@ mergeInto(LibraryManager.library, {
     return c ? c.rttUs() : 0;
   },
 
+  pf_wt_direct: function (): number {
+    const c = Module.__pfCarrier;
+    return c && c.direct ? 1 : 0;
+  },
+
   pf_wt_ctl_open: function (): number {
     const c = Module.__pfCarrier;
     if (!c) return 0;

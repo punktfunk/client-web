@@ -56,4 +56,6 @@ mod session;
 mod surround;
 #[cfg(target_family = "wasm")]
 mod transport;
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod unlock;
 mod vocabulary;

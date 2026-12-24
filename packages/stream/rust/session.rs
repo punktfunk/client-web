@@ -17,6 +17,7 @@ use crate::abr::Abr;
 use crate::credential;
 use crate::recovery::{self, Ask, Freeze, Step};
 use crate::transport::{send_feedback, WebTransportDatagrams};
+use crate::unlock;
 use punktfunk_core::client::FeedbackOut;
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode, Role};
 use punktfunk_core::error::PunktfunkError;
@@ -214,7 +215,7 @@ pub fn is_live() -> bool {
 /// black picture until a reload. Idempotent.
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_session_reset() {
-    hold_unlock(None);
+    unlock::hold(None, false);
     CLIENT.with(|c| {
         let mut c = c.borrow_mut();
         c.phase = Phase::Idle;
@@ -344,9 +345,6 @@ thread_local! {
     static PREFERRED: std::cell::Cell<Option<Codec>> = const { std::cell::Cell::new(None) };
     /// The page asks for a profile's PIN or password, so `Hello` offers the unlock.
     static PROMPTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// What opens the profile the next `Hello` names. That `Hello` announces it, the answer to
-    /// the host's `AuthChallenge` sends it, and a reset wipes it.
-    static UNLOCK: RefCell<Option<ProfileUnlock>> = const { RefCell::new(None) };
 }
 
 /// The page prompts when the host closes with `profile-locked`. Without this the host tells
@@ -356,19 +354,15 @@ pub extern "C" fn pf_session_prompts(on: i32) {
     PROMPTS.with(|p| p.set(on != 0));
 }
 
-/// Hold `unlock` for the next `Hello`, wiping one still held.
-pub(crate) fn hold_unlock(unlock: Option<ProfileUnlock>) {
-    UNLOCK.with(|u| *u.borrow_mut() = unlock);
-}
-
-/// What the page's prompt holds, for the next `Hello`: a PIN's digits or an account password,
-/// as typed. `stay` asks the host to keep this device signed in. `0` when the wire refuses
-/// it, and then nothing is held. The copy made here wipes as it drops.
+/// What the page's prompt holds, for the next `Hello`, as typed: a PIN's digits when `pin` is
+/// set, else an account password, which only a direct connection sends. `stay` asks the host to
+/// keep this device signed in. `0` when the wire refuses it, and then nothing is held. The copy
+/// made here wipes as it drops.
 ///
 /// # Safety
 /// `ptr` is null or points to `len` readable bytes for the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pf_session_unlock(ptr: *const u8, len: u32, stay: i32) -> i32 {
+pub unsafe extern "C" fn pf_session_unlock(ptr: *const u8, len: u32, stay: i32, pin: i32) -> i32 {
     let unlock = (!ptr.is_null()).then(|| {
         // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
         let typed = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
@@ -377,9 +371,14 @@ pub unsafe extern "C" fn pf_session_unlock(ptr: *const u8, len: u32, stay: i32) 
     let unlock = unlock.and_then(|secret| {
         ProfileUnlock::new(UNLOCK_PASSWORD, secret, stay != 0, ENROLL_NONE, Vec::new()).ok()
     });
-    let held = unlock.is_some();
-    hold_unlock(unlock);
-    i32::from(held)
+    i32::from(unlock::hold(unlock, pin != 0))
+}
+
+/// The page is about to dial the page server's bridge: wipe a held account password. `1` when
+/// there was one, and the page then says so instead of dialing.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_unlock_bridged() -> i32 {
+    i32::from(unlock::drop_password())
 }
 
 /// `Pending` frames the host sent since `Hello`. Non-zero: it admitted this device and holds
@@ -493,7 +492,7 @@ pub unsafe extern "C" fn pf_session_hello(
     let name = unsafe { utf8_arg(name, name_len) };
     // SAFETY: as above, `profile_len` bytes at `profile`.
     let profile = unsafe { utf8_arg(profile, profile_len) };
-    let unlock = UNLOCK.with(|u| u.borrow().is_some());
+    let unlock = unlock::follows(crate::transport::direct());
     // `PROFILES`: this page follows a `Redirect` to the seat a door sends it to.
     let mut features = FeatureSet::default().with(reg::FEATURE_PROFILES);
     if unlock || PROMPTS.with(std::cell::Cell::get) {
@@ -605,7 +604,7 @@ unsafe fn utf8_arg(ptr: *const u8, len: u32) -> Option<String> {
 
 /// The page has signed what the credential waited on. A pairing's signature sends its
 /// `PairRequest`. A session's sends the credential, and behind it the unlock the hello
-/// announced; the host answers with `ServerHello`.
+/// announced, never an account password over the bridge; the host answers with `ServerHello`.
 ///
 /// The unlock goes here, not behind the hello: the host reads this response with a reader that
 /// drops any unlock in front of it, and opens a locked profile only for a device it knows.
@@ -627,9 +626,8 @@ pub unsafe extern "C" fn pf_cred_signed(sig: *const u8, len: u32) -> i32 {
         return 0;
     };
     send_frame(&response);
-    // The frame wipes as it drops.
-    if let Some(unlock) = UNLOCK.with(|u| u.borrow_mut().take()) {
-        send_frame(&unlock.encode());
+    if let Some(frame) = unlock::take_frame(crate::transport::direct()) {
+        send_frame(&frame);
     }
     1
 }

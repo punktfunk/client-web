@@ -26,6 +26,7 @@ import { fetchHidden, type HideOutcome, hideOutcome, hideRequest } from "./hide.
 import { PAGE_LIMIT, walkPagesWithSeq } from "./pages.ts";
 import { renewPass, serverFetch, TooMany } from "./pass.ts";
 import type { ScreenPick, ScreenTargets } from "./screens.ts";
+import { unlockForm, unlockNeed } from "./unlock.ts";
 import { hostWord, words } from "./words.ts";
 
 export { DeviceRefused };
@@ -60,6 +61,10 @@ export interface DeviceAt {
    *  signs with it from then on. */
   readonly next?: { readonly signer: Signer; readonly kept: () => void } | undefined;
 }
+
+/** The profiles each origin last listed. A reconnect makes a new `Host`, and a prompt drawn from
+ *  the old one's rows may still be answered on it. */
+const lastRows = new Map<string, ReadonlyArray<ListedProfile>>();
 
 export class Host {
   private readonly conn: Connection;
@@ -198,11 +203,19 @@ export class Host {
    *  route answers too. */
   async profiles(): Promise<ReadonlyArray<ListedProfile> | null> {
     try {
-      return await this.run("profiles", (c) => c.enumerateProfiles(undefined));
+      const rows = await this.run("profiles", (c) => c.enumerateProfiles(undefined));
+      lastRows.set(this.origin, rows);
+      return rows;
     } catch (e) {
       if (statusOf(e) === 404) return null;
       throw e;
     }
+  }
+
+  /** Whether profile `id` asks for its PIN, as its row last read. False for one not listed: what
+   *  is typed for it counts as an account password. */
+  asksPin(id: string | undefined): boolean {
+    return unlockForm(unlockNeed(lastRows.get(this.origin)?.find((p) => p.id === id)?.unlock)) === "pin";
   }
 
   /** Start profile `id`'s stopped seat. Its row says `starting` until the seat is up; a device

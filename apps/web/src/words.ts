@@ -107,6 +107,7 @@ setWords(
     browser_reply_unreadable: m.browser_reply_unreadable,
     browser_udp_unreachable: m.browser_udp_unreachable,
     reject_host_power: m.reject_host_power,
+    close_unlock_from_browser: m.close_unlock_from_browser,
     reject_access_expired: m.reject_access_expired,
     reject_approval_timeout: m.reject_approval_timeout,
     console_ended_game_exited: m.console_ended_game_exited,
