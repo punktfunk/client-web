@@ -101,6 +101,15 @@ pub fn admit(rule: &mut AuAdmission, index: u32, gap: u32, flags: u32, key: bool
     step
 }
 
+/// Samsung's player took the unit at `index`: the confirmation to send. The host keeps a
+/// confirmed picture, and codes the frame after a late loss report from it. The player shows
+/// what it takes, so a key frame or an anchor that restarts the chain counts as decoded at once.
+pub fn taken(asks: &mut FeedbackOut, index: u32, flags: u32, key: bool) -> Option<Feedback> {
+    let sof = if key { u32::from(FLAG_SOF) } else { 0 };
+    asks.decoded(index, flags | sof, false)
+        .or_else(|| asks.lifted(true))
+}
+
 /// What to send once the throttle opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -163,6 +172,27 @@ pub fn pump_asks(
 mod tests {
     use super::*;
     use punktfunk_core::packet::{USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT};
+
+    /// Every unit the player takes is confirmed, a restart of the chain included. Withheld
+    /// units never reach `taken`, so the mask leaves them out.
+    #[test]
+    fn the_player_confirms_what_it_takes() {
+        let mut asks = FeedbackOut::default();
+        asks.no_wave(true);
+        let mut acked = |index, flags, key| {
+            let fb = taken(&mut asks, index, flags, key).expect("a confirmation");
+            assert!(fb.no_wave && !fb.keyframe && fb.invalidate.is_none());
+            fb.acked
+        };
+        assert_eq!(acked(0, 0, true), Some((0, 0)), "the opening key frame");
+        assert_eq!(acked(1, 0, false), Some((1, 0b1)));
+        assert_eq!(
+            acked(5, USER_FLAG_RECOVERY_ANCHOR, false),
+            Some((5, 0b11000)),
+            "the anchor after 2..=4 were lost or withheld"
+        );
+        assert_eq!(acked(6, 0, false), Some((6, 0b110001)));
+    }
 
     #[test]
     fn a_gap_names_the_lost_range_until_it_is_asked() {

@@ -1007,6 +1007,8 @@ pub extern "C" fn pf_session_pump() -> u32 {
         let (Some(codec), Some(session)) = (*codec, session.as_mut()) else {
             return 0;
         };
+        // The host starts no wave for a decoder that cannot hide one.
+        asks.no_wave(samsung);
         let mut delivered = 0;
         let mut want_keyframe = false;
         // `poll_frame` returns an error when the ring is empty, which is the non-blocking
@@ -1050,6 +1052,9 @@ pub extern "C" fn pf_session_pump() -> u32 {
                 // The player shows every picture it decodes, so a unit it took is a unit shown.
                 if !step.withhold && emss::feed(&frame.data, key, frame.pts_ns / 1000) {
                     freeze.step(false, |g| g.on_decoded(frame.flags, key, Instant::now()));
+                    if let Some(fb) = recovery::taken(asks, frame.frame_index, frame.flags, key) {
+                        send_feedback(&fb);
+                    }
                 }
             } else {
                 // SAFETY: the page reads `len` bytes at `ptr` and returns before this does; `frame`
