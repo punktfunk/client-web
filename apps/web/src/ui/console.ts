@@ -24,6 +24,7 @@ import {
   deviceName,
   type Engine,
   exitApp,
+  FeelPlayer,
   gameEndNotice,
   type Host,
   hosts,
@@ -215,6 +216,9 @@ export class ConsoleUi implements Ui {
   private inputAt = 0;
   /** The pad the legends name, by `Gamepad.id`: the last to press, else the first connected. */
   private legendPad: string | null = null;
+  /** The `Gamepad.index` of the pad that last drove the console. */
+  private acted = 0;
+  private readonly feel = new FeelPlayer();
   private settledAt = -1;
   /** Covers the browser has decoded, waiting to go over a few a frame, with the shelf each is
    *  for; and the decodes still to run, a few at once. */
@@ -656,6 +660,8 @@ export class ConsoleUi implements Ui {
         lx = Math.round(x * 32767);
         ly = Math.round(y * 32767);
       }
+      // A cue plays on the pad that pressed or pushed its stick past half way.
+      if (own || Math.hypot(x, y) > 0.5) this.acted = g.index;
     }
     if (buttons || lx || ly) this.inputAt = performance.now();
     const kept = this.legendPad !== null && ids.includes(this.legendPad) ? this.legendPad : null;
@@ -918,6 +924,11 @@ export class ConsoleUi implements Ui {
   private event(e: ConsoleEvent): void {
     if ("action" in e) return this.action(e.action);
     if ("cmd" in e) return this.command(e.cmd);
+    if ("feel" in e) {
+      // A finger's cue stays silent: `navigator.vibrate` takes no strength.
+      if (e.feel.hands === "pad") this.feel.play(navigator.getGamepads()[this.acted], e.feel.motors);
+      return;
+    }
     if ("announce" in e) {
       this.live.textContent = e.announce;
       return;

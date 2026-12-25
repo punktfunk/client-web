@@ -8,6 +8,7 @@
 // Attached while a session streams and detached the moment it stops, so a page that shows the
 // picker again is not still swallowing its own keystrokes.
 
+import type { ConsoleFeel } from "./console-bridge.ts";
 import type { PunktfunkModule } from "./emscripten.ts";
 import { apple, webkitOnApple } from "./platform.ts";
 import { type Action, type Device, Engine, keyName, MODIFIER_VKS, type Out, type Shortcuts } from "./shortcuts.ts";
@@ -737,4 +738,28 @@ export function playRumble(
       ...(triggers ? { leftTrigger: level(lt), rightTrigger: level(rt) } : {}),
     })
     .catch(() => {});
+}
+
+/**
+ * Plays the console's haptic cues on a pad's two motors. Each `playEffect` ends the one before
+ * it, so a cue's steps are started one by one at their times, and a new cue drops the steps of
+ * the old one that are still to come. A pad without an actuator stays still.
+ */
+export class FeelPlayer {
+  private timers: ReturnType<typeof setTimeout>[] = [];
+
+  play(pad: Gamepad | null | undefined, motors: ConsoleFeel["motors"]): void {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers = [];
+    const actuator = (pad as { vibrationActuator?: Actuator | null } | null | undefined)?.vibrationActuator;
+    if (!actuator) return;
+    for (const step of motors) {
+      const start = () =>
+        void actuator
+          .playEffect("dual-rumble", { duration: step.ms, strongMagnitude: step.low, weakMagnitude: step.high })
+          .catch(() => {});
+      if (step.at === 0) start();
+      else this.timers.push(setTimeout(start, step.at));
+    }
+  }
 }

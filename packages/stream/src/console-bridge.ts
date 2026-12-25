@@ -132,11 +132,20 @@ export function reqOf(body: Record<string, unknown>): ConsoleReq {
 /** `pf_console_ui::ConsoleCmd`: a struct variant by name, or a unit one as a string. */
 export type ConsoleCmd = string | Record<string, Record<string, unknown>>;
 
+/** One haptic cue (`pf_console_ui::bridge::feel_json`). `motors` is the cue for a pad's two
+ *  motors: each step starts `at` ms in, holds `ms`, and its levels are 0–1. */
+export interface ConsoleFeel {
+  cue: string;
+  /** `pad`: the controller that acted. `body`: the device under a finger. */
+  hands: "pad" | "body";
+  motors: { at: number; ms: number; low: number; high: number }[];
+}
+
 /** One thing the console raised. */
 export type ConsoleEvent =
   | { action: ConsoleAction }
   | { cmd: ConsoleCmd }
-  | { pulse: "move" | "confirm" | "boundary" }
+  | { feel: ConsoleFeel }
   | { editing: boolean }
   | { edit_text: { label: string; text: string; digits: boolean } | null }
   | { announce: string }
