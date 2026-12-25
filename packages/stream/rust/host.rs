@@ -13,6 +13,7 @@
 //! only once that borrow is released: a handler that pushes straight back must not find it held.
 
 use pf_client_core::console::{PointerButton, PointerInput, SessionPhase};
+use pf_client_core::haptics::Feel;
 use pf_client_core::menu_nav::{MenuNav, MenuSample};
 use pf_console_ui::bridge::{
     apply_push, phase_code, CreateOptions, Event, Pads, Published, Push, Routed,
@@ -70,6 +71,8 @@ struct App {
     published: Published,
     pads: Pads,
     nav: MenuNav,
+    /// The haptic cues the pad's menu events returned since the last drain.
+    feels: Vec<Feel>,
     /// Covers waiting to be decoded: the shell publishes the scale once a shelf has drawn.
     art: VecDeque<(String, Vec<u8>)>,
 }
@@ -175,6 +178,7 @@ fn start(opts: CreateOptions) -> anyhow::Result<App> {
         published,
         pads: (None, None, Vec::new()),
         nav: MenuNav::new(),
+        feels: Vec::new(),
         art: VecDeque::new(),
     })
 }
@@ -256,7 +260,7 @@ pub extern "C" fn pf_console_pad(buttons: u32, lx: i32, ly: i32) {
         let mut events = Vec::new();
         app.nav.poll(&sample, Instant::now(), &mut events);
         for e in events {
-            app.console.menu(e, InputSource::Pad);
+            app.feels.extend(app.console.menu(e, InputSource::Pad));
         }
     });
 }
@@ -495,7 +499,11 @@ impl App {
     /// What the shell raised since the last call, as the JSON `pf_console_event` carries: its
     /// events, its commands, and `{"missing": "…"}` for the chars no face drew.
     fn drain(&mut self) -> Vec<String> {
-        let mut out = Vec::new();
+        let mut out: Vec<String> = self
+            .feels
+            .drain(..)
+            .map(|f| Event::Feel(f).to_json())
+            .collect();
         self.published
             .publish(&mut self.console, &self.store, |e: Event| {
                 out.push(e.to_json())

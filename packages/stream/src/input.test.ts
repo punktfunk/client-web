@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { InputPipe, place, playRumble } from "./input.ts";
+import { FeelPlayer, InputPipe, place, playRumble } from "./input.ts";
 import { defaults } from "./shortcuts.ts";
 
 /** A standard-mapping pad with these button indices held. */
@@ -545,4 +545,24 @@ test("an ISO key goes up where it went down, and a Japanese key reaches the host
     key(press("IntlRo", "ろ"), false);
   });
   assert.deepEqual(sent, ["+e2", "-e2", "+c0", "-c0", "+c1", "-c1"]);
+});
+
+test("a cue plays its first step at once and a new cue drops the steps still to come", async () => {
+  const a = rumblePad();
+  const player = new FeelPlayer();
+  player.play(a.pad, [
+    { at: 0, ms: 30, low: 0.5, high: 0 },
+    { at: 5, ms: 30, low: 0, high: 0.25 },
+  ]);
+  assert.deepEqual(a.calls, [["dual-rumble", { duration: 30, strongMagnitude: 0.5, weakMagnitude: 0 }]]);
+  player.play(a.pad, [
+    { at: 0, ms: 20, low: 0, high: 1 },
+    { at: 5, ms: 40, low: 1, high: 0 },
+  ]);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(a.calls.slice(1), [
+    ["dual-rumble", { duration: 20, strongMagnitude: 0, weakMagnitude: 1 }],
+    ["dual-rumble", { duration: 40, strongMagnitude: 1, weakMagnitude: 0 }],
+  ]);
+  assert.doesNotThrow(() => player.play(null, [{ at: 0, ms: 20, low: 1, high: 1 }]));
 });
