@@ -93,9 +93,27 @@ pub unsafe extern "C" fn pf_device_set(spki: *const u8, spki_len: u32, host_fp: 
         c.fingerprint = sha256(&spki);
         c.spki = spki;
         c.host_fp.copy_from_slice(hfp);
+        c.to_sign.clear();
+        c.pake = None;
+        c.pair_req = None;
+        c.host_proved = false;
         c.phase = Cred::Ready;
         1
     })
+}
+
+/// Drop any in-flight challenge or pairing state while keeping the bound device key.
+pub fn reset() {
+    CRED.with(|c| {
+        let mut c = c.borrow_mut();
+        c.to_sign.clear();
+        c.pake = None;
+        c.pair_req = None;
+        c.host_proved = false;
+        if !c.spki.is_empty() {
+            c.phase = Cred::Ready;
+        }
+    });
 }
 
 /// The device fingerprint as 64 lowercase hex characters — what the console shows and what the
@@ -272,6 +290,9 @@ pub fn pair_request(raw_sig: &[u8]) -> Option<Vec<u8>> {
 pub fn on_pair_challenge(ch: &PairChallenge) -> Option<Vec<u8>> {
     CRED.with(|c| {
         let mut c = c.borrow_mut();
+        if c.phase != Cred::Pairing {
+            return None;
+        }
         let pake = c.pake.take()?;
         let Ok(confirms) = pake.finish(&ch.spake_b) else {
             c.phase = Cred::Failed;
@@ -506,5 +527,39 @@ mod tests {
         let frame = auth_response(&[7; 4627]).unwrap();
         let sent = body::<AuthResponse>(&frame);
         assert_eq!((sent.device_key, sent.signature), (spki, vec![7; 4627]));
+    }
+
+    /// Resetting or re-binding clears any unfinished challenge or pairing state so a later
+    /// `AuthChallenge` is accepted and never consumes a stale `PairRequest`.
+    #[test]
+    fn reset_and_rebind_clear_stale_pairing_and_challenge_state() {
+        let spki = b"a device key";
+        let host_fp = [0x42u8; 32];
+        load(spki, host_fp);
+        assert!(pair_begin("1234", "Browser"));
+        assert_eq!(phase(), Cred::NeedsSignature);
+
+        reset();
+        assert_eq!(phase(), Cred::Ready);
+        on_challenge(&[0x55; 32]);
+        assert!(
+            pair_request(&[7; 64]).is_none(),
+            "stale pair_req was cleared"
+        );
+        assert!(
+            auth_response(&[7; 64]).is_some(),
+            "auth challenge signs cleanly"
+        );
+
+        // Same guarantee through `pf_device_set` when a previous pairing was interrupted.
+        assert!(pair_begin("1234", "Browser"));
+        assert_eq!(
+            unsafe { pf_device_set(spki.as_ptr(), spki.len() as u32, host_fp.as_ptr()) },
+            1
+        );
+        assert_eq!(phase(), Cred::Ready);
+        on_challenge(&[0x66; 32]);
+        assert!(pair_request(&[7; 64]).is_none());
+        assert!(auth_response(&[7; 64]).is_some());
     }
 }
