@@ -8,7 +8,7 @@
 // The split is what makes a second interface cheap rather than a fork: nothing about pairing,
 // trust or the session lives in a renderer.
 
-import type { AudioSnapshot, HudCorner, HudLine, KnownHost, LibraryEntry, Reach, ScreenPick, ScreenTargets, Settings, UnlockForm } from "@punktfunk/stream";
+import type { AudioSnapshot, HudCorner, KnownHost, LibraryEntry, Reach, ScreenPick, ScreenTargets, Settings, StatsPanel, UnlockForm } from "@punktfunk/stream";
 
 /** Everything worth showing about a live session. */
 export interface SessionStats {
@@ -31,8 +31,8 @@ export interface SessionStats {
   /** What the audio pipe last reported — underruns and losses are the half of "is this
    *  connection healthy" the video counters cannot see. */
   audio: AudioSnapshot;
-  /** The stats overlay, one entry per line; empty while the tier is off. */
-  hud?: HudLine[];
+  /** The stats overlay; `null` while the tier is off and until the first second closes. */
+  hud: StatsPanel | null;
   /** The host's sentence for a launch that did not give the player their game, while it shows. */
   launchNotice?: string;
   /** This device's access when it is limited or ends. */

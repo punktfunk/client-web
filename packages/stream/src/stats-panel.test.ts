@@ -1,6 +1,7 @@
 // Punktfunk's `clients/shared/stats-panel-vectors.json`, read from the pinned checkout: the text
 // `hud::encode_panel` writes. The Kotlin and Swift decoders replay the same file.
 
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { sharedVectors } from "./checkout.testing.ts";
@@ -38,6 +39,11 @@ function encode(panel: StatsPanel): string[] {
     ...notes,
   ];
 }
+
+test("the stories draw the pinned commit's panels", () => {
+  const copy = new URL("../../../apps/web/src/ui/stats-panel-vectors.json", import.meta.url);
+  assert.deepEqual(JSON.parse(readFileSync(copy, "utf8")), sharedVectors("stats-panel-vectors.json"));
+});
 
 test("every shared panel is read whole", () => {
   assert.equal(cases.length, 5);

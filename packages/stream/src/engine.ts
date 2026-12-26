@@ -28,6 +28,7 @@ import type { ConsoleEvent } from "./console-bridge.ts";
 import { HostCursor } from "./cursor.ts";
 import type { HostTarget } from "./pf-connect.ts";
 import { type DeviceBattery, deviceBattery, deviceName, tizen } from "./platform.ts";
+import { decodeStatsPanel, type StatsPanel } from "./stats-panel.ts";
 import { type TunnelFetch, tunnelFetch } from "./tunnel.ts";
 import { type Feed, wasmFeed } from "./carrier/feed.ts";
 import { WtCarrier } from "./carrier/wt.ts";
@@ -86,12 +87,6 @@ const KNOCK_BUDGET_MS = 185_000;
 const PLANE_READ_MS = 2_500;
 const PLANE_READS = 3;
 
-/** One stats-overlay line. `role` is how to paint it: headline, breakdown, aside or warning. */
-export interface HudLine {
-  role: "primary" | "detail" | "muted" | "warn";
-  text: string;
-}
-const ROLES: readonly HudLine["role"][] = ["primary", "detail", "muted", "warn"];
 /** `_pf_hud_quality`'s numbers, in order. */
 const QUALITY: readonly SessionStats["quality"][] = ["starting", "good", "fair", "poor"];
 const UTF8 = new TextDecoder();
@@ -114,8 +109,8 @@ export interface SessionStats {
   audio: AudioSnapshot;
   /** Is the pointer locked to the video canvas? Only ever true in `capture` mode. */
   pointerCaptured: boolean;
-  /** The stats overlay at this session's tier, one entry per line. Empty at `off`. */
-  hud: HudLine[];
+  /** The stats overlay at this session's tier. `null` at `off` and until the first second closes. */
+  hud: StatsPanel | null;
   statsTier: StatsTier;
   /** The host's sentence for a launch that did not give the player their game, for
    *  `LAUNCH_NOTICE_MS` after it arrives. */
@@ -344,7 +339,7 @@ export class Engine {
   private fps = 0;
   /** This session's overlay tier and its last lines; `dropped` as of the last window. */
   private tier: StatsTier = TUNABLE_DEFAULTS.statsTier;
-  private hud: HudLine[] = [];
+  private hud: StatsPanel | null = null;
   /** What the last `streaming` notification showed, so an unchanged frame notifies no one. */
   private shown = "";
   private lastDropped = 0;
@@ -874,7 +869,7 @@ export class Engine {
     // A page already fullscreen locks the keyboard again for this stream, as `fullscreen` does.
     if (globalThis.document?.fullscreenElement) void keyboardLock()?.lock?.()?.catch(() => {});
     this.tier = this.tunable.statsTier;
-    this.hud = [];
+    this.hud = null;
     // The session before this one took the charge it was told with it.
     this.tellBattery();
     this.lastDropped = 0;
@@ -949,22 +944,18 @@ export class Engine {
     this.mod._pf_hud_battery(b ? Math.round(b.level * 100) : -1, b?.charging ? 1 : 0);
   }
 
-  /** The last closed window as lines, at this session's tier and vocabulary. */
-  private readHud(): HudLine[] {
-    const len = this.mod._pf_hud_text(STATS_TIERS.indexOf(this.tier), this.tunable.advancedStats ? 1 : 0);
-    if (!len) return [];
-    const ptr = this.mod._pf_hud_text_ptr();
-    const text = UTF8.decode(this.mod.HEAPU8.subarray(ptr, ptr + len));
-    const lines = text
-      .split("\n")
-      .filter(Boolean)
-      .map((line): HudLine => {
-        const tab = line.indexOf("\t");
-        return { role: ROLES[Number(line.slice(0, tab))] ?? "primary", text: line.slice(tab + 1) };
-      });
-    // For a player who wonders why this stream is laggier than the network suggests.
-    if (this.carrierKind === "ws") lines.push({ role: "muted", text: words.browser_overlay_carrier_ws() });
-    return lines;
+  /** The last closed window as a panel, at this session's tier and vocabulary. */
+  private readHud(): StatsPanel | null {
+    const len = this.mod._pf_hud_panel(STATS_TIERS.indexOf(this.tier), this.tunable.advancedStats ? 1 : 0);
+    if (!len) return null;
+    const ptr = this.mod._pf_hud_panel_ptr();
+    const panel = decodeStatsPanel(UTF8.decode(this.mod.HEAPU8.subarray(ptr, ptr + len)));
+    // For a player who wonders why this stream is laggier than the network suggests. Compact has
+    // no foot to say it in.
+    if (panel?.kind === "grid" && this.carrierKind === "ws") {
+      panel.notes.push({ role: "muted", text: words.browser_overlay_carrier_ws() });
+    }
+    return panel;
   }
 
   /** What the engine is currently tuned to. */

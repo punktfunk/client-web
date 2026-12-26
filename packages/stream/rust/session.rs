@@ -103,9 +103,10 @@ struct Client {
     receipts: VecDeque<(u64, u64)>,
     /// The refresh `Hello` asked for, which the overlay names.
     fps: u32,
-    /// The last closed window, and its lines as last asked for.
+    /// The last closed window, the minute up to it, and the panel last laid out from both.
     snap: Option<StatsSnapshot>,
-    text: String,
+    minute: hud::History,
+    panel: String,
     /// The connection dot's last three windows.
     quality: hud::QualityState,
     /// The shared post-loss freeze: the page withholds decoded frames until the stream
@@ -159,7 +160,8 @@ impl Client {
             receipts: VecDeque::with_capacity(RECEIPTS),
             fps: 0,
             snap: None,
-            text: String::new(),
+            minute: hud::History::default(),
+            panel: String::new(),
             quality: hud::QualityState::default(),
             freeze: Freeze::default(),
             next_index: None,
@@ -239,7 +241,8 @@ pub extern "C" fn pf_session_reset() {
         c.hud = new_hud();
         c.receipts.clear();
         c.snap = None;
-        c.text.clear();
+        c.minute = hud::History::default();
+        c.panel.clear();
         c.quality = hud::QualityState::default();
     });
     crate::audio::reset();
@@ -1180,6 +1183,7 @@ pub extern "C" fn pf_hud_drain(skipped: u32) {
         snap.rtt_us = (rtt > 0).then_some(rtt);
         hud::quality(&snap, &mut c.quality);
         c.snap = Some(snap);
+        c.minute = c.hud.history();
     });
 }
 
@@ -1190,27 +1194,28 @@ pub extern "C" fn pf_hud_quality() -> u32 {
     CLIENT.with(|c| c.borrow().quality.shown().index())
 }
 
-/// The last window as overlay lines (`<role>\t<text>\n` each) for `tier` (`StatsVerbosity`
-/// index) and vocabulary. Returns the byte length; [`pf_hud_text_ptr`] points at the bytes until
-/// the next call.
+/// The last window as an overlay panel ([`hud::encode_panel`]) for `tier` (`StatsVerbosity`
+/// index) and vocabulary. Returns the byte length, 0 for no panel; [`pf_hud_panel_ptr`] points at
+/// the bytes until the next call.
 #[unsafe(no_mangle)]
-pub extern "C" fn pf_hud_text(tier: u32, advanced: u32) -> u32 {
+pub extern "C" fn pf_hud_panel(tier: u32, advanced: u32) -> u32 {
     CLIENT.with(|c| {
         let mut c = c.borrow_mut();
         let tier = StatsVerbosity::from_index(tier);
-        c.text = c
+        c.panel = c
             .snap
             .as_ref()
-            .map(|s| hud::encode_lines(&hud::format(s, tier, advanced != 0)))
+            .and_then(|s| hud::panel(s, &c.minute, tier, advanced != 0))
+            .map(|p| hud::encode_panel(&p))
             .unwrap_or_default();
-        u32::try_from(c.text.len()).unwrap_or(0)
+        u32::try_from(c.panel.len()).unwrap_or(0)
     })
 }
 
-/// See [`pf_hud_text`].
+/// See [`pf_hud_panel`].
 #[unsafe(no_mangle)]
-pub extern "C" fn pf_hud_text_ptr() -> *const u8 {
-    CLIENT.with(|c| c.borrow().text.as_ptr())
+pub extern "C" fn pf_hud_panel_ptr() -> *const u8 {
+    CLIENT.with(|c| c.borrow().panel.as_ptr())
 }
 
 /// One per-frame host timing datagram (0xCF): the host's own share, for the overlay.

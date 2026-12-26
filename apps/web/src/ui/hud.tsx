@@ -1,7 +1,7 @@
 // The overlay over a live picture. Out of the way by default — this is the screen someone came
 // for — and brought back by a pointer, a key or a tap, then hidden again.
 
-import { type HudCorner, type HudLine, packaged, tvBack } from "@punktfunk/stream";
+import { packaged, tvBack } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { Maximize, Menu, MousePointer2, Settings } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { m } from "../paraglide/messages.js";
 import { bare } from "./pieces.tsx";
+import { StatsOverlay } from "./stats-panel.tsx";
 import type { Actions, Screen, SessionStats } from "./types.ts";
 
 /** How long the pointer must rest before the toolbar hides. */
@@ -122,14 +123,14 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
             <QuickMenu screen={screen} actions={actions} />
           </motion.div>
         )}
-        {screen.diagnostics && (
+        {/* The room the statistics have: under the toolbar, and clear of a notch at the sides. */}
+        {screen.diagnostics && stats.hud && (
           <motion.div
             key="statistics"
             {...DROP}
-            className={cn("pointer-events-auto fixed", CORNER_CLASS[screen.corner])}
-            style={{ width: `min(${34 * screen.scale}rem, calc(100vw - 2 * var(--pf-inset)))` }}
+            className="fixed top-[calc(3.5rem+var(--pf-inset))] right-[var(--pf-inset-right)] bottom-inset left-[var(--pf-inset-left)]"
           >
-            <Diagnostics stats={stats} scale={screen.scale} />
+            <StatsOverlay panel={stats.hud} corner={screen.corner} scale={screen.scale} browser={browserLine(stats)} />
           </motion.div>
         )}
         {/* How to leave, once, as the stream starts; the captured-pointer line below says it then. */}
@@ -264,28 +265,9 @@ const MIC_STATE: Record<NonNullable<SessionStats["mic"]>, () => string> = {
   unsupported: () => m.browser_ring_mic_unsupported(),
 };
 
-/** How each overlay role reads: headline, breakdown, aside, warning. */
-const ROLE_CLASS: Record<HudLine["role"], string> = {
-  primary: "text-foreground",
-  detail: "text-foreground/80",
-  muted: "text-muted-foreground",
-  warn: "text-amber-500",
-};
-
-/** Where each corner puts the statistics. The top ones clear the toolbar; the sides, a notch. */
-const CORNER_CLASS: Record<HudCorner, string> = {
-  topLeading: "top-[calc(3.5rem+var(--pf-inset))] left-[var(--pf-inset-left)]",
-  topTrailing: "top-[calc(3.5rem+var(--pf-inset))] right-[var(--pf-inset-right)]",
-  bottomLeading: "bottom-inset left-[var(--pf-inset-left)]",
-  bottomTrailing: "bottom-inset right-[var(--pf-inset-right)]",
-};
-
-/** The stats overlay every client draws, in this session's tier and vocabulary, then what only a
- *  browser measures. Lines come from the engine formatted; this panel only paints them, at
- *  `scale` times its size. */
-function Diagnostics({ stats: s, scale }: { stats: SessionStats; scale: number }): JSX.Element {
-  const lines = s.hud ?? [];
-  const browser = [
+/** What only a browser measures, as one sentence of the statistics. */
+const browserLine = (s: SessionStats): string =>
+  [
     s.backend ?? "",
     s.uploadMs ? m.browser_overlay_upload({ value: `${s.uploadMs.toFixed(2)} ms` }) : "",
     m.browser_overlay_audio({ state: s.audio.state }),
@@ -293,22 +275,6 @@ function Diagnostics({ stats: s, scale }: { stats: SessionStats; scale: number }
   ]
     .filter(Boolean)
     .join(" · ");
-  return (
-    <Card
-      aria-label={m.browser_stats_a11y()}
-      className="max-h-[60dvh] overflow-y-auto bg-card/95 px-5 py-4 font-mono leading-relaxed"
-      style={{ fontSize: `${0.875 * scale}rem` }}
-    >
-      {lines.map((l, i) => (
-        // Lines have no identity beyond their place in the list.
-        <div key={i} className={cn("break-words", ROLE_CLASS[l.role])}>
-          {l.text}
-        </div>
-      ))}
-      <div className="mt-2 text-xs text-muted-foreground">{browser}</div>
-    </Card>
-  );
-}
 
 /** A message with a key cap in it: `text` was filled with `KEY_SLOT` where the cap goes, so a
  *  language can put the key anywhere in its sentence. */

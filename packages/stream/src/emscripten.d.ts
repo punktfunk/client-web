@@ -134,10 +134,11 @@ export interface PunktfunkModule {
   _pf_hud_quality(): number;
   /** How the decoder that works runs, for the overlay: `0` unknown, `1` hardware, `2` software. */
   _pf_video_decoder?(accel: number): void;
-  /** Format the last window at `tier` (0–3) in the Advanced vocabulary or not; byte length. */
-  _pf_hud_text(tier: number, advanced: number): number;
-  /** Where `_pf_hud_text` left its bytes: `<role>\t<text>\n` per line. */
-  _pf_hud_text_ptr(): number;
+  /** Lay the last window out at `tier` (0–3) in the Advanced vocabulary or not; byte length, 0
+   *  for no panel. */
+  _pf_hud_panel(tier: number, advanced: number): number;
+  /** Where `_pf_hud_panel` left its bytes, which `decodeStatsPanel` reads. */
+  _pf_hud_panel_ptr(): number;
 
   // --- the device credential ---------------------------------------------------------------
   _pf_device_init(hashPtr: number): number;

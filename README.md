@@ -239,6 +239,7 @@ Rust owns the protocol; TypeScript owns the browser. The library owns everything
 | `src/video-surface-webgpu.ts` | The same seam on WebGPU — `importExternalTexture`, and the only HDR route either engine ships. |
 | `src/audio.ts` | `AudioDecoder` in, an `AudioWorklet` out. Suspended until a gesture, because a browser will not play sound unasked. |
 | `src/input.ts` | The only file that reads a `KeyboardEvent`, a `PointerEvent` or `navigator.getGamepads()`. |
+| `src/stats-panel.ts` | The stats overlay as core lays it out, decoded from the text the wasm module hands over. |
 | `src/settings.ts` | What this browser prefers, in `localStorage` beside the known hosts. |
 | `src/pf-glue.ts` | Emscripten `--js-library`. **The only file that names a browser or GL object.** |
 | `src/emscripten.d.ts` | The wasm exports and the `--js-library` scope, typed once. |
@@ -259,6 +260,7 @@ visitor to each host. `Dockerfile` and `deploy/` package it.
 | `src/ui/shell.tsx` | The web-native interface, on React: `WebShell` is one external store of `Screen`, a component per kind, one live region. The default. |
 | `src/ui/{home,sheets,library,hud,settings}.tsx` | The screens, one file per shape. `pieces.tsx` is what they share. |
 | `src/components/stagger.tsx` | The console's on-mount cadence, kept in step with its file of the same name: every page is a cascade its cards arrive in one after another, and nothing from `@unom/ui` moves until a `<Stagger root>` above it says so. |
+| `src/ui/{stats-panel.tsx,stats-chart.ts}` | The stats overlay: a grid with a minute of charts, or one line at Compact. It shrinks as one piece in a small window. |
 | `src/ui/console.ts` | The gamepad interface: `pf-console-ui` on a canvas, through `engine.console`. `?ui=console`. |
 | `src/ui/cjk-font.ts` | The console's CJK faces: the slice that holds each character it reports it drew as a box, fetched once. |
 | `src/ui/{fixtures.ts,screens.stories.tsx}` | Every `Screen` as a fixture, and the stories both harnesses render from it. |
