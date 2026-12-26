@@ -10,7 +10,6 @@ export {
   type EngineOptions,
   type EngineState,
   type HostTarget,
-  type HudLine,
   pageShortcuts,
   type SessionStats,
   SHORTCUT_ACTIONS,
@@ -19,6 +18,17 @@ export {
 } from "./engine.ts";
 export { type Action, type Binding, chord, type Conflict, type Group, MODIFIERS, type Press, type Row, Shortcuts, type Trigger } from "./shortcuts.ts";
 export { DEFAULTS, HUD_CORNERS, type HudCorner, settings, STATS_SCALES, type Settings, type StatsTier } from "./settings.ts";
+export {
+  decodeStatsPanel,
+  type HudLine,
+  type PanelChart,
+  type PanelRow,
+  type PanelSection,
+  type SeriesKey,
+  type StatsChip,
+  type StatsGrid,
+  type StatsPanel,
+} from "./stats-panel.ts";
 export { ASPECTS, aspectOf, customSize, nearest } from "./resolutions.ts";
 export type { AudioSnapshot, AudioState } from "./audio.ts";
 export { type Catalog, Host, type HostAction, type HostInfo, type HostStatus, type LibraryEntry, type ListedProfile, statusOf, VersionSkew } from "./host.ts";

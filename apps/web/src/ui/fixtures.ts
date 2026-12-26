@@ -4,8 +4,11 @@
 // live session reaches only by misbehaving, and `trust` needs a second machine answering at the
 // same address, so a fixture is the only way to look at them on demand.
 
-import { DEFAULTS, type LibraryEntry } from "@punktfunk/stream";
+import { decodeStatsPanel, DEFAULTS, type LibraryEntry, type StatsPanel } from "@punktfunk/stream";
 import { m } from "../paraglide/messages.js";
+// Punktfunk's `clients/shared/stats-panel-vectors.json` at the pinned commit, which the stream
+// package's decoder test compares with this copy.
+import vectors from "./stats-panel-vectors.json";
 import type { HostCard, Screen } from "./types.ts";
 
 /** A poster, as a data URI. Real art is a fetch through the credential; the grid only needs
@@ -37,19 +40,38 @@ const entries = [
 ] as LibraryEntry[];
 const art = new Map(entries.map((e, i) => [e.id, cover(i * 31)] as const));
 
+/** One of the panels the core encodes in the shared vectors. */
+const panel = (name: string): StatsPanel | null =>
+  decodeStatsPanel(vectors.cases.find((c) => c.name === name)!.lines.join("\n"));
+
+/** `panel` with a whole minute in its charts, where the vectors hold a few seconds: each figure
+ *  sways about its newest, and one moment loses frames. */
+function minute(panel: StatsPanel | null): StatsPanel | null {
+  const grid = structuredClone(panel);
+  for (const line of grid?.kind === "grid" ? grid.columns.flat().flatMap((s) => s.chart?.series ?? []) : []) {
+    const now = line.points.at(-1) ?? 0;
+    line.points = Array.from({ length: 60 }, (_, i) => {
+      if (line.key === "lost") return i === 39 ? 3 : 0;
+      if (line.key === "target") return now;
+      return now * (1 + 0.03 * Math.sin(i / 3.1) + 0.02 * Math.sin(i / 1.3) - (i > 37 && i < 42 ? 0.3 : 0));
+    });
+  }
+  return grid;
+}
+
 const stats = {
   origin: "https://192.168.1.25:47990",
   width: 2560, height: 1440, fps: 60, accessUnits: 18_432,
   decoded: 18_400, dropped: 12, quality: "good" as const, uploadMs: 0.8, backend: "webgpu" as const,
   pointerCaptured: false,
   audio: { state: "playing" as const, frames: 91_204, lost: 3, errors: 0, underruns: 1 },
-  hud: [
-    { role: "primary" as const, text: "2560×1440@60 · H.264 · WebCodecs" },
-    { role: "detail" as const, text: "received 60 fps · decoded 60 · presented 60 · 18.2 Mb/s" },
-    { role: "detail" as const, text: "host 3.4 ms · decode 2.0 ms · display 5.1 ms (avg)" },
-    { role: "detail" as const, text: "lost 0.1% · skipped 0.3%" },
-  ],
+  hud: minute(panel("detailed-standard")),
 };
+/** The statistics where a fresh browser puts them. */
+const overlay = { corner: "topTrailing", scale: 1 } as const;
+/** A stream that shows `hud`. */
+const showing = (hud: StatsPanel | null) =>
+  ({ kind: "streaming", stats: { ...stats, hud }, diagnostics: true, menu: false, ...overlay }) as const;
 
 const hosts: HostCard[] = [
   {
@@ -70,8 +92,6 @@ const origin = "https://192.168.1.25:47990";
 const kids = entries.filter((_, i) => ![1, 3, 9].includes(i));
 const kidsHidden = [entries[1]!, entries[3]!, entries[9]!];
 const kidsShelf = { kind: "library", origin, shelves, host: "living-room-pc", entries: kids, art, hide: { name: "Kid" } } as const;
-/** The statistics where a fresh browser puts them. */
-const overlay = { corner: "topTrailing", scale: 1 } as const;
 
 export const SCREENS = {
   "home": { kind: "home", adding: false, hosts },
@@ -120,7 +140,13 @@ export const SCREENS = {
   "library-none": { kind: "library", origin: null, shelves: [], entries: [], art: new Map(), offline: true },
   "streaming": { kind: "streaming", stats, diagnostics: false, menu: false, ...overlay },
   "streaming-hint": { kind: "streaming", stats, diagnostics: false, menu: false, ...overlay, exitHint: "Ctrl+Alt+Shift+D to leave" },
-  "streaming-diagnostics": { kind: "streaming", stats, diagnostics: true, menu: false, ...overlay },
+  "streaming-diagnostics": showing(stats.hud),
+  "stats-compact": showing({ ...panel("compact")!, battery: null }),
+  "stats-compact-low": showing(panel("compact")),
+  "stats-normal-standard": showing(panel("normal-standard")),
+  "stats-normal-advanced": showing(panel("normal-advanced")),
+  "stats-detailed-standard": showing(panel("detailed-standard")),
+  "stats-detailed-advanced": showing(panel("detailed-advanced")),
   "streaming-menu": {
     kind: "streaming",
     stats,

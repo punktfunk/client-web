@@ -513,7 +513,7 @@ test("the connection dot is the wire's rating, read once a second", () => {
   Object.assign(mod, {
     _pf_session_phase: () => 2,
     _pf_session_audio_channels: () => 0,
-    _pf_hud_text: () => 0,
+    _pf_hud_panel: () => 0,
   });
   const snapshot = () => ({ width: 0, height: 0, decoded: 60, dropped: 30, uploadMs: 0, backend: null });
   Object.assign(engine, { video: { snapshot } });
@@ -525,6 +525,47 @@ test("the connection dot is the wire's rating, read once a second", () => {
   };
   assert.equal(second(3), "poor");
   assert.equal(second(0), "starting");
+});
+
+test("the statistics say the page's server carries the stream, under a grid alone", () => {
+  const { engine, mod } = engineIn("ready");
+  Object.assign(engine, { carrierKind: "ws" });
+  const notes = (encoded: string) => {
+    mod.HEAPU8 = new TextEncoder().encode(encoded);
+    Object.assign(mod, { _pf_hud_panel: () => (mod.HEAPU8 as Uint8Array).length, _pf_hud_panel_ptr: () => 0 });
+    engine.setStatsTier("normal");
+    return (engine as unknown as { hud: { notes: { text: string }[] } | null }).hud?.notes.map((n) => n.text);
+  };
+  assert.deepEqual(notes("grid\nmode\t1280×720 · 60 Hz\ncolumn\ncolumn\ncolumn\nnote\t2\tFLAC\n"), ["FLAC", english("browser_overlay_carrier_ws")]);
+  assert.deepEqual(notes("chip\nfield\t60 fps\n"), []);
+  assert.equal(notes(""), undefined, "no panel");
+});
+
+test("the statistics hear this device's charge at once, at each change and at each stream", async (t: TestContext) => {
+  const charge = Object.assign(new EventTarget(), { level: 0.184, charging: false });
+  Object.assign(navigator, { getBattery: async () => charge });
+  t.after(() => delete (navigator as { getBattery?: unknown }).getBattery);
+  const { engine, mod } = engineIn("ready");
+  const told: number[][] = [];
+  mod._pf_hud_battery = (...args: number[]) => told.push(args);
+  await flush();
+  assert.deepEqual(told, [[18, 0]]);
+  charge.charging = true;
+  charge.dispatchEvent(new Event("chargingchange"));
+  assert.deepEqual(told.at(-1), [18, 1]);
+  Object.assign(engine, { video: { attach() {} } });
+  (engine as unknown as { hello(o: object): void }).hello({ width: 1280, height: 720 });
+  assert.equal(told.length, 3, "a session starts without the charge the last one had");
+
+  // No such call, and one the page may not make.
+  for (const getBattery of [undefined, () => Promise.reject(new Error("not allowed"))]) {
+    Object.assign(navigator, { getBattery });
+    const { mod } = engineIn("ready");
+    const none: number[][] = [];
+    mod._pf_hud_battery = (...args: number[]) => none.push(args);
+    await flush();
+    assert.deepEqual(none, [[-1, 0]]);
+  }
 });
 
 test("a codec this browser can't decode gives way to another on offer, once each", () => {
@@ -542,7 +583,7 @@ test("a codec this browser can't decode gives way to another on offer, once each
   assert.equal(dialled.length, before + 1);
 
   // The session that took over names its codec once `Welcome` has.
-  Object.assign(mod, { _pf_session_phase: () => 2, _pf_session_audio_channels: () => 0, _pf_hud_text: () => 0 });
+  Object.assign(mod, { _pf_session_phase: () => 2, _pf_session_audio_channels: () => 0, _pf_hud_panel: () => 0 });
   const snapshot = () => ({ codec: 0x01, width: 0, height: 0, decoded: 0, dropped: 0, uploadMs: 0, backend: null });
   Object.assign(engine, { video: { snapshot, close() {} } });
   (engine as unknown as { updateSession(): void }).updateSession();
@@ -577,7 +618,7 @@ test("a stream no plane can show ends naming its codec", () => {
 function streaming() {
   const { engine, mod } = engineIn("ready");
   engine.startStream({ width: 1280, height: 720 });
-  Object.assign(mod, { _pf_session_phase: () => 2, _pf_session_audio_channels: () => 0, _pf_hud_text: () => 0 });
+  Object.assign(mod, { _pf_session_phase: () => 2, _pf_session_audio_channels: () => 0, _pf_hud_panel: () => 0 });
   const snapshot = () => ({ codec: 0x01, width: 0, height: 0, decoded: 0, dropped: 0, uploadMs: 0, backend: null });
   Object.assign(engine, { video: { snapshot, close() {} } });
   (engine as unknown as { updateSession(): void }).updateSession();

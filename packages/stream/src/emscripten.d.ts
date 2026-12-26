@@ -126,16 +126,19 @@ export interface PunktfunkModule {
   _pf_gate_no_output(): void;
   /** The page rebuilt its decoder: hold, and ask the host for an IDR. */
   _pf_request_keyframe(): void;
+  /** This device's charge, 0–100, and whether it is on external power. Below 0: it has none. */
+  _pf_hud_battery(percent: number, charging: number): void;
   /** Close the overlay window. `skipped`: frames replaced before drawing since the last call. */
   _pf_hud_drain(skipped: number): void;
   /** The connection dot as of the last drain: `0` starting, `1` good, `2` fair, `3` poor. */
   _pf_hud_quality(): number;
   /** How the decoder that works runs, for the overlay: `0` unknown, `1` hardware, `2` software. */
   _pf_video_decoder?(accel: number): void;
-  /** Format the last window at `tier` (0–3) in the Advanced vocabulary or not; byte length. */
-  _pf_hud_text(tier: number, advanced: number): number;
-  /** Where `_pf_hud_text` left its bytes: `<role>\t<text>\n` per line. */
-  _pf_hud_text_ptr(): number;
+  /** Lay the last window out at `tier` (0–3) in the Advanced vocabulary or not; byte length, 0
+   *  for no panel. */
+  _pf_hud_panel(tier: number, advanced: number): number;
+  /** Where `_pf_hud_panel` left its bytes, which `decodeStatsPanel` reads. */
+  _pf_hud_panel_ptr(): number;
 
   // --- the device credential ---------------------------------------------------------------
   _pf_device_init(hashPtr: number): number;
