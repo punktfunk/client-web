@@ -126,6 +126,8 @@ export interface PunktfunkModule {
   _pf_gate_no_output(): void;
   /** The page rebuilt its decoder: hold, and ask the host for an IDR. */
   _pf_request_keyframe(): void;
+  /** This device's charge, 0–100, and whether it is on external power. Below 0: it has none. */
+  _pf_hud_battery(percent: number, charging: number): void;
   /** Close the overlay window. `skipped`: frames replaced before drawing since the last call. */
   _pf_hud_drain(skipped: number): void;
   /** The connection dot as of the last drain: `0` starting, `1` good, `2` fair, `3` poor. */

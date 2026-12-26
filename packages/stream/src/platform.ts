@@ -134,3 +134,16 @@ export function deviceName(): string {
                 : "";
   return os ? `${browser} on ${os}` : browser;
 }
+
+/** The charge of the device, as Chromium's `navigator.getBattery` keeps it up to date: `level` is
+ *  0–1, and `levelchange` and `chargingchange` fire as it moves. */
+export interface DeviceBattery extends EventTarget {
+  readonly level: number;
+  readonly charging: boolean;
+}
+
+/** This device's battery, or `null` where the browser has none to give. It never asks the person. */
+export async function deviceBattery(): Promise<DeviceBattery | null> {
+  const nav = globalThis.navigator as { getBattery?: () => Promise<DeviceBattery> } | undefined;
+  return (await nav?.getBattery?.().catch(() => null)) ?? null;
+}

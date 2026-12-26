@@ -527,6 +527,33 @@ test("the connection dot is the wire's rating, read once a second", () => {
   assert.equal(second(0), "starting");
 });
 
+test("the statistics hear this device's charge at once, at each change and at each stream", async (t: TestContext) => {
+  const charge = Object.assign(new EventTarget(), { level: 0.184, charging: false });
+  Object.assign(navigator, { getBattery: async () => charge });
+  t.after(() => delete (navigator as { getBattery?: unknown }).getBattery);
+  const { engine, mod } = engineIn("ready");
+  const told: number[][] = [];
+  mod._pf_hud_battery = (...args: number[]) => told.push(args);
+  await flush();
+  assert.deepEqual(told, [[18, 0]]);
+  charge.charging = true;
+  charge.dispatchEvent(new Event("chargingchange"));
+  assert.deepEqual(told.at(-1), [18, 1]);
+  Object.assign(engine, { video: { attach() {} } });
+  (engine as unknown as { hello(o: object): void }).hello({ width: 1280, height: 720 });
+  assert.equal(told.length, 3, "a session starts without the charge the last one had");
+
+  // No such call, and one the page may not make.
+  for (const getBattery of [undefined, () => Promise.reject(new Error("not allowed"))]) {
+    Object.assign(navigator, { getBattery });
+    const { mod } = engineIn("ready");
+    const none: number[][] = [];
+    mod._pf_hud_battery = (...args: number[]) => none.push(args);
+    await flush();
+    assert.deepEqual(none, [[-1, 0]]);
+  }
+});
+
 test("a codec this browser can't decode gives way to another on offer, once each", () => {
   const { engine, mod } = engineIn("ready");
   const offers: number[] = [];

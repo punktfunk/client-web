@@ -1138,6 +1138,17 @@ pub extern "C" fn pf_hud_presented(pts_us: f64, decoded_ms: f64, presented_ms: f
     });
 }
 
+/// The charge of the device the page runs on, 0 to 100, and whether it is on external power.
+/// Below 0: it has no battery, or the browser does not say. A new session starts without one.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_hud_battery(percent: i32, charging: u32) {
+    let battery = u8::try_from(percent).ok().map(|percent| hud::Battery {
+        percent: percent.min(100),
+        charging: charging != 0,
+    });
+    CLIENT.with(|c| c.borrow().hud.set_battery(battery));
+}
+
 /// Close the overlay window. `skipped`: frames the page decoded and replaced before drawing.
 #[unsafe(no_mangle)]
 pub extern "C" fn pf_hud_drain(skipped: u32) {

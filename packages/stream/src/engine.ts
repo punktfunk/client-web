@@ -27,7 +27,7 @@ import { STATS_TIERS, type StatsTier } from "./settings.ts";
 import type { ConsoleEvent } from "./console-bridge.ts";
 import { HostCursor } from "./cursor.ts";
 import type { HostTarget } from "./pf-connect.ts";
-import { deviceName, tizen } from "./platform.ts";
+import { type DeviceBattery, deviceBattery, deviceName, tizen } from "./platform.ts";
 import { type TunnelFetch, tunnelFetch } from "./tunnel.ts";
 import { type Feed, wasmFeed } from "./carrier/feed.ts";
 import { WtCarrier } from "./carrier/wt.ts";
@@ -348,6 +348,7 @@ export class Engine {
   /** What the last `streaming` notification showed, so an unchanged frame notifies no one. */
   private shown = "";
   private lastDropped = 0;
+  private battery: DeviceBattery | null = null;
   private quality: SessionStats["quality"] = "starting";
   /** The last launch notice and when it arrived (`performance.now()`). */
   private launchNotice: { text: string; at: number } | null = null;
@@ -428,6 +429,11 @@ export class Engine {
     mod.__pfOnRumble = (pad, low, high, lt, rt, ms) => playRumble(navigator.getGamepads(), pad, low, high, lt, rt, ms);
     mod.__pfOnCursorShape = (serial, w, h, hx, hy, rgba) => this.cursor.shape(serial, w, h, hx, hy, rgba);
     mod.__pfOnData = () => this.mod._pf_session_pump();
+    void deviceBattery().then((battery) => {
+      this.battery = battery;
+      for (const change of ["levelchange", "chargingchange"]) battery?.addEventListener(change, () => this.tellBattery());
+      this.tellBattery();
+    });
     requestAnimationFrame(() => this.frame());
   }
 
@@ -869,6 +875,8 @@ export class Engine {
     if (globalThis.document?.fullscreenElement) void keyboardLock()?.lock?.()?.catch(() => {});
     this.tier = this.tunable.statsTier;
     this.hud = [];
+    // The session before this one took the charge it was told with it.
+    this.tellBattery();
     this.lastDropped = 0;
     this.quality = "starting";
     // The wasm frame count starts again at zero with each session.
@@ -933,6 +941,12 @@ export class Engine {
   /** Off → Compact → Normal → Detailed → Off, for this session. */
   cycleStats(): void {
     this.setStatsTier(STATS_TIERS[(STATS_TIERS.indexOf(this.tier) + 1) % STATS_TIERS.length] ?? "off");
+  }
+
+  /** Hand the statistics this device's charge. */
+  private tellBattery(): void {
+    const b = this.battery;
+    this.mod._pf_hud_battery(b ? Math.round(b.level * 100) : -1, b?.charging ? 1 : 0);
   }
 
   /** The last closed window as lines, at this session's tier and vocabulary. */
