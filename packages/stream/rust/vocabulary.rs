@@ -104,6 +104,8 @@ const NOT_READ: &[u64] = &[
     reg::MSG_CLIP_OFFER,
     reg::MSG_CLIP_FETCH,
     reg::MSG_CLIP_FETCH_HDR,
+    // Sent only under `FEATURE_HOST_LOAD`, which the page does not offer.
+    reg::MSG_HOST_LOAD,
     // Sent only under `FEATURE_PAD_WRITES`, which the page does not offer.
     reg::MSG_PAD_FEATURE,
 ];
