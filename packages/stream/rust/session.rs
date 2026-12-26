@@ -31,7 +31,7 @@ use punktfunk_core::quic::v2::msg::{
 use punktfunk_core::quic::v2::registry as reg;
 use punktfunk_core::quic::{
     AccessUpdate, AuthChallenge, BitrateChanged, Codec, CodecPreference, CursorRenderMode,
-    CursorShape, Hello, LaunchOutcome, LinkFacts, PairChallenge, PairResult, PipelineGap,
+    CursorShape, Hello, HostLoad, LaunchOutcome, LinkFacts, PairChallenge, PairResult, PipelineGap,
     Reconfigure, Reconfigured, Refused, SetBitrate,
 };
 use punktfunk_core::reanchor::GateVerdict;
@@ -495,7 +495,10 @@ pub unsafe extern "C" fn pf_session_hello(
     let profile = unsafe { utf8_arg(profile, profile_len) };
     let unlock = UNLOCK.with(|u| u.borrow().is_some());
     // `PROFILES`: this page follows a `Redirect` to the seat a door sends it to.
-    let mut features = FeatureSet::default().with(reg::FEATURE_PROFILES);
+    // `HOST_LOAD`: the overlay shows the host's CPU and GPU load.
+    let mut features = FeatureSet::default()
+        .with(reg::FEATURE_PROFILES)
+        .with(reg::FEATURE_HOST_LOAD);
     if unlock || PROMPTS.with(std::cell::Cell::get) {
         features = features.with(reg::FEATURE_PROFILE_UNLOCK);
     }
@@ -802,6 +805,11 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
                 let said = said_json(&r.reason, &r.reason_id, &r.reason_params);
                 // SAFETY: the string is borrowed for a call into JavaScript that copies it.
                 unsafe { pf_refused(r.code, said.as_ptr(), said.len() as u32) };
+            }
+        }
+        HostLoad::TYPE => {
+            if let Ok(load) = HostLoad::from_body(body) {
+                c.hud.set_host_load(load);
             }
         }
         CursorShape::TYPE => {
