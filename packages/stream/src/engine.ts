@@ -382,6 +382,8 @@ export class Engine {
   private expect: string | undefined;
   /** Later keys this connect pinned as pending; a live session confirms them. */
   private laterKeys: pf.HostKeys | undefined;
+  /** True once `_pf_device_sign` has been started for the current `NEEDS_SIGNATURE` phase. */
+  private signing = false;
   /** Where every carrier puts what it receives. */
   private readonly feed: Feed;
   /** What the current dial rides, and how it gives way to the bridge while it may. */
@@ -409,7 +411,22 @@ export class Engine {
       statsTier: opts.statsTier ?? TUNABLE_DEFAULTS.statsTier,
       advancedStats: opts.advancedStats ?? TUNABLE_DEFAULTS.advancedStats,
     };
-    this.feed = wasmFeed(mod);
+    const fed = wasmFeed(mod);
+    this.feed = {
+      ...fed,
+      // Control frames arrive on the transport even while the tab is hidden and
+      // `requestAnimationFrame` is paused: sign auth challenges, settle pairing, and advance
+      // handshake state in a microtask so `pf_refused` / `pf_redirect` settle first.
+      control: (b) => {
+        fed.control(b);
+        queueMicrotask(() => {
+          if (!this.running) return;
+          this.pumpSign();
+          this.pumpCredential();
+          if (this.state.kind !== "streaming") this.updateSession();
+        });
+      },
+    };
     if (opts.promptsUnlock) mod._pf_session_prompts?.(1);
     if (opts.uiCanvas) mod.__pfUiCanvas = opts.uiCanvas;
     mod.__pfOnDeviceReady = () => this.onDeviceReady();
@@ -649,7 +666,7 @@ export class Engine {
     this.pendingKnock = opts;
     if (kind === "needs-pairing") {
       this.set(this.awaiting(origin));
-      this.dial();
+      this.dialBox();
       return;
     }
     const known = pf.hosts.fingerprint(origin) ?? this.expect;
@@ -692,7 +709,9 @@ export class Engine {
     const name = this.deviceName;
     this.pairing = true;
     this.settled = false;
+    this.signing = false;
     withStr(this.mod, [pin, name], (p, pl, n, nl) => this.mod._pf_pair_begin(p, pl, n, nl));
+    this.pumpSign();
     this.set({ kind: "pairing", origin: this.origin });
   }
 
@@ -808,9 +827,11 @@ export class Engine {
     this.bindAndDial(this.plane?.cert_hash_sha256 ?? "");
   }
 
-  /** Dial now when the credential is bound to `hash`; else bind it, and `onDeviceReady` dials. */
+  /** Dial now when the credential is bound to `hash` and ready; else bind it, and `onDeviceReady`
+   *  dials. Re-binding when a previous dial left a non-ready phase (for example a stale
+   *  `NEEDS_SIGNATURE`) resets wasm's credential phase so the next `AuthChallenge` is not ignored. */
   private bindAndDial(hash: string): void {
-    if (!hash || hash === this.boundHash) return this.dial();
+    if (!hash || (hash === this.boundHash && this.mod._pf_cred_phase() === CRED.READY)) return this.dial();
     this.bindKey(hash);
   }
 
@@ -819,6 +840,7 @@ export class Engine {
   private bindKey(hash: string): void {
     this.boundHash = hash;
     this.keyEpoch = this.epoch;
+    this.signing = false;
     const h = this.origin ? pf.hosts.all()[this.origin] : undefined;
     const v2 = h?.fingerprint ? h.deviceKey === "v2" : !!this.plane?.browser_cert_der;
     this.mod.__pfKeySlot = v2 ? "device-v2" : "device";
@@ -1188,6 +1210,7 @@ export class Engine {
     this.host = null;
     this.pairing = false;
     this.settled = false;
+    this.signing = false;
     this.knockSince = 0;
     this.pendingStream = null;
     clearTimeout(this.silence);
@@ -1207,6 +1230,7 @@ export class Engine {
     const origin = this.origin;
     if (!origin || this.keyEpoch !== this.epoch) return;
     if (this.pendingPin || this.pendingStream || this.pendingKnock) return this.dial();
+    if (this.state.kind !== "connecting") return;
     const fingerprint = pf.hosts.fingerprint(origin);
     const device = this.mod.__pfDevice;
     if (!fingerprint || !device) return this.set({ kind: "needs-pairing", origin });
@@ -1497,6 +1521,7 @@ export class Engine {
       case "untrusted":
       case "forgotten":
       case "profile-locked":
+      case "unreachable":
       case "error":
         return;
       default:
@@ -1528,6 +1553,7 @@ export class Engine {
    *  the keyboard lock, so a page left fullscreen gives system keys back. */
   private stopSession(): void {
     this.dialBy = 0;
+    this.signing = false;
     clearTimeout(this.redialTimer);
     this.mod._pf_session_reset?.();
     keyboardLock()?.unlock?.();
@@ -1543,14 +1569,23 @@ export class Engine {
     this.video = null;
   }
 
+  /** Start signing a waiting challenge or pairing request once per phase transition. */
+  private pumpSign(): void {
+    if (this.mod._pf_cred_phase() !== CRED.NEEDS_SIGNATURE) {
+      this.signing = false;
+      return;
+    }
+    if (this.signing) return;
+    if (this.mod._pf_device_sign() !== 0) this.signing = true;
+  }
+
   // --- the frame loop ------------------------------------------------------------------
   private frame(): void {
     if (!this.running) return;
     // Armed first: a throw below costs this frame, not the loop that pumps every later one.
     requestAnimationFrame(() => this.frame());
-    // Signing is asynchronous and the phase can change on either side of it, so this is polled
-    // rather than pushed. One check per frame costs nothing next to the draw.
-    if (this.mod._pf_cred_phase() === CRED.NEEDS_SIGNATURE) this.mod._pf_device_sign();
+    // Retry/backstop alongside the control-stream and pairing push sites.
+    this.pumpSign();
     this.pumpCredential();
     this.mod._pf_session_pump();
     this.video?.present();

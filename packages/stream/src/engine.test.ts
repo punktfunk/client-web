@@ -895,3 +895,86 @@ test("the prompt's dial has its own budget, however long the typing took", (t: T
   tick();
   assert.equal(engine.current.kind, "starting");
 });
+
+test("control and pairing challenges are signed once without waiting for an animation frame", async () => {
+  const { engine, mod, calls } = engineIn("ready", undefined, "https://page.example/h/hidden-sign");
+  let credPhase = 1; // CRED.READY
+  let sessionPhase = 1; // SESSION.OFFERED
+  mod._pf_cred_phase = () => credPhase;
+  mod._pf_session_phase = () => sessionPhase;
+  mod._pf_session_pending = () => 0;
+  mod._pf_ctl_recv = () => {
+    credPhase = 2; // CRED.NEEDS_SIGNATURE
+  };
+  const e = engine as unknown as {
+    feed: import("./carrier/feed.ts").Feed;
+  };
+  // AuthChallenge arriving on control stream while tab is hidden (no rAF tick).
+  e.feed.control(new Uint8Array([1, 2, 3]));
+  await flush();
+  assert.equal(calls.filter((c) => c === "_pf_device_sign").length, 1, "control challenge signed immediately");
+
+  // Extra control chunks while signing is still in flight do not re-trigger signing.
+  e.feed.control(new Uint8Array([4, 5, 6]));
+  await flush();
+  assert.equal(calls.filter((c) => c === "_pf_device_sign").length, 1, "in-flight sign is not flooded");
+
+  // Re-dialing via startStream while a stale NEEDS_SIGNATURE is stuck re-binds the key.
+  calls.length = 0;
+  engine.startStream({ width: 1280, height: 720 });
+  assert.ok(calls.includes("_pf_device_init"), "startStream re-binds key to clear stale NEEDS_SIGNATURE");
+
+  // Session failure arriving on control advances state without rAF.
+  credPhase = 1;
+  mod._pf_ctl_recv = () => {
+    sessionPhase = 3; // SESSION.FAILED
+  };
+  e.feed.control(new Uint8Array([9]));
+  await flush();
+  assert.equal(engine.current.kind, "error", "control frame advances session state without rAF");
+
+  // requestAccess from needs-pairing also re-binds when a stale NEEDS_SIGNATURE was left behind.
+  const knock = engineIn("needs-pairing", undefined, "https://page.example/h/hidden-knock");
+  knock.mod._pf_cred_phase = () => 2; // CRED.NEEDS_SIGNATURE
+  knock.engine.requestAccess({ width: 1280, height: 720 });
+  assert.ok(knock.calls.includes("_pf_device_init"), "requestAccess re-binds key to clear stale NEEDS_SIGNATURE");
+
+  // PairRequest signs immediately without rAF, and PairResult settles to paired without rAF.
+  const pairing = engineIn("needs-pairing", undefined, "https://page.example/h/hidden-pair");
+  let pairPhase = 1;
+  pairing.mod._pf_cred_phase = () => pairPhase;
+  pairing.mod._pf_session_phase = () => 0;
+  pairing.mod._pf_pair_begin = () => {
+    pairPhase = 2; // CRED.NEEDS_SIGNATURE
+    return 1;
+  };
+  Object.assign(pairing.engine, {
+    proven: { hash: PLANE.cert_hash_sha256, pin: { fingerprint: "ab".repeat(32) } },
+  });
+  (pairing.engine as unknown as { sendPairRequest(pin: string): void }).sendPairRequest("1234");
+  assert.ok(pairing.calls.includes("_pf_device_sign"), "pairing request signed immediately");
+  pairing.mod._pf_ctl_recv = () => {
+    pairPhase = 4; // CRED.PAIRED
+  };
+  (pairing.engine as unknown as { feed: import("./carrier/feed.ts").Feed }).feed.control(new Uint8Array([7]));
+  await flush();
+  assert.equal(pairing.engine.current.kind, "paired", "pairing settles on control frame without rAF");
+});
+
+test("a late refusal on the control stream settles before dial-budget expiry", async (t: TestContext) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const { engine, mod } = engineIn("needs-pairing", undefined, "https://page.example/h/late-refusal");
+  mod._pf_cred_phase = () => 1;
+  mod._pf_session_phase = () => 1;
+  mod._pf_session_pending = () => 0;
+  engine.requestAccess({ width: 1280, height: 720 });
+  // Past DIAL_BUDGET_MS while tab was hidden, then Refused arrives on control stream.
+  now += 20_000;
+  mod._pf_ctl_recv = () => {
+    queueMicrotask(() => refuse(mod, DENIED, "Denied."));
+  };
+  (engine as unknown as { feed: import("./carrier/feed.ts").Feed }).feed.control(new Uint8Array([1]));
+  await flush();
+  assert.equal(engine.current.kind, "pair-refused");
+});
