@@ -106,6 +106,13 @@ const NOT_READ: &[u64] = &[
     reg::MSG_CLIP_FETCH_HDR,
     // Sent only under `FEATURE_PAD_WRITES`, which the page does not offer.
     reg::MSG_PAD_FEATURE,
+    // On a transfer stream, and the page opens none: it sends and takes no files.
+    reg::MSG_FILE_ANSWER,
+    reg::MSG_FILE_ASK,
+    reg::MSG_FILE_TELL,
+    reg::MSG_FILE_ENTRY,
+    // The answer to a drag ask, which the page never sends.
+    reg::MSG_DRAG_FILES,
 ];
 
 #[cfg(test)]
