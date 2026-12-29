@@ -94,6 +94,7 @@ const TOKENS: Record<number, string> = {
   0x73: "path-shrank",
   0x74: "profile-locked",
   0x75: "pair-again",
+  0x77: "taken-over",
 };
 /** Core's class for each close code these tests use, as `_pf_close_class` hands it over; the other
  *  codes here have a name of their own, `rejected`. */
@@ -977,4 +978,32 @@ test("a late refusal on the control stream settles before dial-budget expiry", a
   (engine as unknown as { feed: import("./carrier/feed.ts").Feed }).feed.control(new Uint8Array([1]));
   await flush();
   assert.equal(engine.current.kind, "pair-refused");
+});
+
+test("a stream another device took over ends in the host's sentence, with no redial", () => {
+  const { engine, mod } = streaming();
+  const before = dialled.length;
+  // This pin has no `close_taken_over_by`, so the page shows the sentence the host sent with it.
+  refuse(mod, 0x77, "Living room TV took over this profile.", "close_taken_over_by", { device: "Living room TV" });
+  close(mod, 0x77);
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: "Living room TV took over this profile." });
+  assert.equal(dialled.length, before);
+});
+
+test("a takeover goes on the dial's Hello and is gone for the redial of a lost stream", () => {
+  const { engine, mod } = engineIn("ready");
+  const sent: number[] = [];
+  mod._pf_session_hello = (...args: number[]) => sent.push(args.at(-1)!);
+  const hello = () => (engine as unknown as { onControlStream(): void }).onControlStream();
+  Object.assign(engine, { video: { attach() {}, snapshot: () => ({ codec: 1, width: 0, height: 0, decoded: 0, dropped: 0, uploadMs: 0, backend: null }), close() {} } });
+  engine.startStream({ width: 1280, height: 720, profile: "kid", takeOver: true });
+  hello();
+  Object.assign(mod, { _pf_session_phase: () => 2, _pf_session_audio_channels: () => 0, _pf_hud_panel: () => 0 });
+  (engine as unknown as { updateSession(): void }).updateSession();
+  assert.equal(engine.current.kind, "streaming");
+  Object.assign(engine, { video: { attach() {}, close() {} } });
+  (engine as unknown as { restart(sdr: boolean): boolean }).restart(false);
+  Object.assign(engine, { video: { attach() {}, close() {} } });
+  hello();
+  assert.deepEqual(sent, [1, 0]);
 });

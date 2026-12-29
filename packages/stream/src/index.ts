@@ -46,6 +46,7 @@ export {
   SEAT_POLL_MS,
   type SeatGate,
   seatGate,
+  seatUse,
   wakeFailed,
   wakingLine,
 } from "./profiles.ts";

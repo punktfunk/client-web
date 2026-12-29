@@ -1,12 +1,14 @@
 // The pages that are a question rather than a list: one sheet each, centred in the frame.
 
 import { passwordProblem, pinDigits } from "@punktfunk/stream";
+import { Server } from "lucide-react";
 import { type JSX, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { m } from "../paraglide/messages.js";
+import { HostSheet } from "./library.tsx";
 import { bare, ErrorLine, Row, Sheet, Sub } from "./pieces.tsx";
 import type { Actions, Screen } from "./types.ts";
 
@@ -34,7 +36,15 @@ export function Connecting({ screen, actions }: Props<"connecting">): JSX.Elemen
 export function Profiles({ screen, actions }: Props<"profiles">): JSX.Element {
   const cards = [...screen.cards].sort((a, b) => Number(b.id === screen.saved) - Number(a.id === screen.saved));
   return (
-    <Sheet title={m.profile_title({ host: screen.host })}>
+    <Sheet
+      title={m.profile_title({ host: screen.host })}
+      action={
+        <Button size="icon" variant="ghost" aria-label={m.browser_host_actions()} title={m.browser_host_actions()} onClick={() => actions.openTools(true)}>
+          <Server className="size-4" />
+        </Button>
+      }
+    >
+      {screen.tools && <HostSheet host={screen.host} tools={screen.tools} actions={actions} />}
       {screen.gone && <Sub>{m.profile_gone({ name: screen.gone })}</Sub>}
       {screen.error ? (
         <ErrorLine text={screen.error} />
@@ -63,6 +73,7 @@ export function Profiles({ screen, actions }: Props<"profiles">): JSX.Element {
               </span>
               <span className="w-full truncate font-semibold">{c.name}</span>
               {c.note && <span className="text-xs text-muted-foreground">{c.note}</span>}
+              {c.lastUsed && <span className="text-xs text-muted-foreground">{c.lastUsed}</span>}
             </button>
           ))}
         </div>
@@ -71,6 +82,19 @@ export function Profiles({ screen, actions }: Props<"profiles">): JSX.Element {
         <Button variant="secondary" autoFocus={cards.length === 0} onClick={() => actions.back()}>
           {cards.length ? m.common_cancel() : m.common_close()}
         </Button>
+      </Row>
+    </Sheet>
+  );
+}
+
+/** Someone else uses the picked profile's seat. Cancel is where focus starts. */
+export function TakeOver({ screen, actions }: Props<"takeover">): JSX.Element {
+  return (
+    <Sheet title={m.profile_take_over_title()}>
+      <Sub>{screen.body}</Sub>
+      <Row>
+        <Button variant="secondary" autoFocus onClick={() => actions.back()}>{m.common_cancel()}</Button>
+        <Button onClick={() => actions.takeOver()}>{m.profile_take_over_confirm()}</Button>
       </Row>
     </Sheet>
   );

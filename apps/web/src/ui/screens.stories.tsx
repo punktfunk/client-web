@@ -35,6 +35,7 @@ export const PairRefused = of(SCREENS["pair-refused"]);
 export const Waiting = of(SCREENS.waiting);
 export const Profiles = of(SCREENS["profiles"]);
 export const ProfilesGone = of(SCREENS["profiles-gone"]);
+export const TakeOver = of(SCREENS["takeover"]);
 export const SeatWait = of(SCREENS["seat"]);
 export const Unlock = of(SCREENS["unlock"]);
 export const UnlockRefused = of(SCREENS["unlock-refused"]);

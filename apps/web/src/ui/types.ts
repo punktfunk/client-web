@@ -74,6 +74,8 @@ export interface ProfileCard {
   /** `#RRGGBB`; the brand's when absent. */
   accent?: string;
   note?: string;
+  /** When the seat last saw input, under `note`. */
+  lastUsed?: string;
 }
 
 /**
@@ -110,7 +112,9 @@ type ScreenBody =
   | { kind: "waiting"; origin: string; name: string; code?: string }
   /** Who plays on a box with profiles. `saved` is the pick this browser keeps, which leads;
    *  `gone` names one the box no longer lists. No cards: the box has none, or `error` says why. */
-  | { kind: "profiles"; origin: string; host: string; cards: ProfileCard[]; saved?: string; gone?: string; error?: string }
+  | { kind: "profiles"; origin: string; host: string; cards: ProfileCard[]; saved?: string; gone?: string; error?: string; tools?: HostTools }
+  /** "Play on this device instead?", before the picked profile is woken or dialed. */
+  | { kind: "takeover"; origin: string; body: string }
   /** A profile's seat coming up; the stream dials once it is. */
   | { kind: "seat"; origin: string; title: string; detail?: string }
   /** Profile `name` on `host` opens with its PIN or its account password (`form`), asked
@@ -227,6 +231,8 @@ export interface Actions {
   play(entry?: LibraryEntry, profile?: string): void;
   /** The picker's answer: play as profile `id`. */
   pickProfile(id: string): void;
+  /** The yes to "Play on this device instead?". `back` is the no. */
+  takeOver(): void;
   /** The unlock prompt's answer: dial with `secret`, a PIN's digits or a password, and ask the
    *  host to keep this device signed in when `stay`. */
   unlock(secret: string, stay: boolean): void;
@@ -243,7 +249,8 @@ export interface Actions {
   followLink(yes: boolean): void;
   /** Put a link to this host, pinned to its fingerprint, on the clipboard. */
   copyLink(origin: string): void;
-  /** The host sheet on the library: its power actions, and sending this page's log. */
+  /** The host sheet on the library or the profile picker: its power actions, and sending this
+   *  page's log. */
   openTools(on: boolean): void;
   hostAction(id: string): void;
   /** End the title this device launched: the stream's, over a live picture, else the shelf's

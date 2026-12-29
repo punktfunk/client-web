@@ -113,9 +113,10 @@ export const SCREENS = {
     cards: [
       { id: "a1", name: "Mia", initials: "M", accent: "#e0457b" },
       { id: "b2", name: "Kid", initials: "K", accent: "#3a8dde", note: "Getting ready…" },
-      { id: "c3", name: "Guest", initials: "G", note: "In use by Pixel 9" },
+      { id: "c3", name: "Guest", initials: "G", note: "In use by Pixel 9", lastUsed: m.profile_last_used_minutes({ minutes: 12 }) },
     ],
   },
+  "takeover": { kind: "takeover", origin: "https://192.168.1.25:47990", body: m.profile_take_over_body({ device: "iPad", profile: "Kid" }) },
   "profiles-gone": { kind: "profiles", origin: "https://192.168.1.25:47990", host: "Living room", gone: "Old desk", cards: [{ id: "a1", name: "Mia", initials: "M", accent: "#e0457b" }] },
   "seat": { kind: "seat", origin: "https://192.168.1.25:47990", title: "Getting Kid's desk ready…", detail: "Signing in…" },
   "unlock": { kind: "unlock", origin, host: "Living room", name: "Kid", form: "pin" },

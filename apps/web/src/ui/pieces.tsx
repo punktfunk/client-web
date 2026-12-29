@@ -12,13 +12,16 @@ import type { HostCard } from "./types.ts";
 /** The pages that are a question rather than a list — connect, pair, trust, an error: one card,
  *  centred in the page. The width is a reading measure: beyond about 32rem a paragraph stops
  *  scanning cleanly. */
-export function Sheet({ title, className, children }: { title: string; className?: string; children: ReactNode }): JSX.Element {
+export function Sheet({ title, action, className, children }: { title: string; action?: ReactNode; className?: string; children: ReactNode }): JSX.Element {
   return (
     <div className="grid flex-1 place-items-center p-4 sm:p-10">
       <Card className={cn("w-full max-w-lg p-8", className)} aria-labelledby="pf-sheet-title">
-        <h1 id="pf-sheet-title" className="mb-2 text-xl font-semibold tracking-tight">
-          {title}
-        </h1>
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h1 id="pf-sheet-title" className="text-xl font-semibold tracking-tight">
+            {title}
+          </h1>
+          {action}
+        </div>
         {children}
       </Card>
     </div>

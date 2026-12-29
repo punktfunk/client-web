@@ -27,7 +27,7 @@ import { Hud } from "./hud.tsx";
 import { Library } from "./library.tsx";
 import { SettingsDialog, SettingsPage } from "./settings.tsx";
 import { installRemote } from "./remote.ts";
-import { Accept, Connecting, ErrorCard, LinkSheet, Pair, Profiles, SeatWait, Trust, Unlock, Waiting } from "./sheets.tsx";
+import { Accept, Connecting, ErrorCard, LinkSheet, Pair, Profiles, SeatWait, TakeOver, Trust, Unlock, Waiting } from "./sheets.tsx";
 import { type Actions, type Screen, tabOf, type Ui } from "./types.ts";
 
 export class WebShell implements Ui {
@@ -87,7 +87,7 @@ export const noop: Actions = {
   followLink() {}, copyLink() {},
   setAdding() {}, rename() {}, setScreen() {}, openSettings() {}, setSettings() {}, toggleCapture() {},
   showDiagnostics() {}, openMenu() {}, fullscreen() {}, cycleStats() {}, toggleMic() {},
-  consoleMode() {}, pickProfile() {}, switchProfile() {},
+  consoleMode() {}, pickProfile() {}, takeOver() {}, switchProfile() {},
   unlock() {}, setHidden: async () => ({ done: false, notice: "" }), openHidden() {},
 };
 
@@ -150,6 +150,7 @@ function Page({ screen, actions }: { screen: Screen; actions: Actions }): JSX.El
     case "pair": return <Pair screen={screen} actions={actions} />;
     case "waiting": return <Waiting screen={screen} actions={actions} />;
     case "profiles": return <Profiles screen={screen} actions={actions} />;
+    case "takeover": return <TakeOver screen={screen} actions={actions} />;
     case "seat": return <SeatWait screen={screen} actions={actions} />;
     case "unlock": return <Unlock screen={screen} actions={actions} />;
     case "trust": return <Trust screen={screen} actions={actions} />;
@@ -179,6 +180,7 @@ function announce(s: Screen): string {
       return s.code ? `${waiting}. ${m.pair_device_code({ code: s.code })}` : waiting;
     }
     case "profiles": return s.error ?? m.browser_announce_profiles_a11y({ host: s.host });
+    case "takeover": return `${m.profile_take_over_title()} ${s.body}`;
     case "seat": return s.detail ? `${s.title} ${s.detail}` : s.title;
     case "unlock": return s.error ?? m.unlock_title({ name: s.name });
     case "trust": return m.browser_announce_trust_a11y();

@@ -41,6 +41,14 @@ export interface Words {
   profile_steam_sign_in(): string;
   profile_waking(p: { name: string }): string;
   profile_wake_failed(p: { name: string; reason: string }): string;
+  profile_at_desk(): string;
+  profile_last_used_just_now(): string;
+  profile_last_used_minutes(p: { minutes: number }): string;
+  profile_last_used_hours(p: { hours: number }): string;
+  profile_last_used_days(p: { days: number }): string;
+  profile_take_over_body(p: { device: string; profile: string }): string;
+  profile_take_over_body_unnamed(p: { profile: string }): string;
+  profile_take_desk_body(p: { profile: string }): string;
   browser_too_many(): string;
   browser_sign_in_failed(): string;
   hosts_error_address_empty(): string;
