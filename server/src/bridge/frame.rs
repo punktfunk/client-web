@@ -10,6 +10,11 @@ const CLOSE: u8 = 3;
 const PING: u8 = 4;
 const PASS: u8 = 5;
 const PAIR: u8 = 6;
+const BI: u8 = 7;
+
+/// Bidirectional stream chunk flags ([`Frame::Bi`]).
+pub const BI_FIN: u8 = 0x01;
+pub const BI_RESET: u8 = 0x02;
 
 #[derive(Debug, PartialEq)]
 pub enum Frame<'a> {
@@ -29,9 +34,12 @@ pub enum Frame<'a> {
     Pass(&'a [u8; 32]),
     /// Page to bridge, first: a stranger asking to pair.
     Pair,
+    /// Bidirectional stream data/FIN/reset (clipboard fetches). Even `id`: browser-opened;
+    /// odd `id`: host-opened.
+    Bi { id: u32, flags: u8, bytes: &'a [u8] },
 }
 
-/// `None` for an unknown tag or a truncated close or ping.
+/// `None` for an unknown tag or a truncated close, ping, or bi frame.
 pub fn decode(msg: &[u8]) -> Option<Frame<'_>> {
     let (&tag, body) = msg.split_first()?;
     Some(match tag {
@@ -58,22 +66,35 @@ pub fn decode(msg: &[u8]) -> Option<Frame<'_>> {
         },
         PASS => Frame::Pass(body.try_into().ok()?),
         PAIR if body.is_empty() => Frame::Pair,
+        BI => {
+            let (head, bytes) = body.split_first_chunk::<5>()?;
+            let id = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+            let flags = head[4];
+            Frame::Bi { id, flags, bytes }
+        }
         _ => return None,
     })
 }
 
 pub fn encode(frame: &Frame) -> Vec<u8> {
-    let (tag, parts): (u8, [&[u8]; 2]) = match frame {
-        Frame::Datagram(b) => (DATAGRAM, [b, &[]]),
-        Frame::Control(b) => (CONTROL, [b, &[]]),
-        Frame::Uni(b) => (UNI, [b, &[]]),
-        Frame::Close { code, reason } => (CLOSE, [&code.to_be_bytes(), reason]),
-        Frame::Ping(sent) => (PING, [sent, &[]]),
-        Frame::Pong { sent, rtt_us } => (PING, [sent, &rtt_us.to_be_bytes()]),
-        Frame::Pass(pass) => (PASS, [*pass, &[]]),
-        Frame::Pair => (PAIR, [&[], &[]]),
-    };
-    [&[tag][..], parts[0], parts[1]].concat()
+    match frame {
+        Frame::Datagram(b) => [&[DATAGRAM][..], b].concat(),
+        Frame::Control(b) => [&[CONTROL][..], b].concat(),
+        Frame::Uni(b) => [&[UNI][..], b].concat(),
+        Frame::Close { code, reason } => [&[CLOSE][..], &code.to_be_bytes(), reason].concat(),
+        Frame::Ping(sent) => [&[PING][..], sent].concat(),
+        Frame::Pong { sent, rtt_us } => [&[PING][..], sent, &rtt_us.to_be_bytes()].concat(),
+        Frame::Pass(pass) => [&[PASS][..], *pass].concat(),
+        Frame::Pair => vec![PAIR],
+        Frame::Bi { id, flags, bytes } => {
+            let mut out = Vec::with_capacity(6 + bytes.len());
+            out.push(BI);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.push(*flags);
+            out.extend_from_slice(bytes);
+            out
+        }
+    }
 }
 
 #[cfg(test)]
@@ -98,6 +119,16 @@ mod tests {
             },
             Frame::Pass(&[7; 32]),
             Frame::Pair,
+            Frame::Bi {
+                id: 0,
+                flags: BI_FIN,
+                bytes: b"clip",
+            },
+            Frame::Bi {
+                id: 1,
+                flags: BI_RESET,
+                bytes: b"",
+            },
         ] {
             assert_eq!(decode(&encode(&f)), Some(f));
         }
@@ -119,6 +150,14 @@ mod tests {
             b"\x04\x01\x01\x01\x01\x01\x01\x01\x01\x01\x02\x03\x04"
         );
         assert_eq!(encode(&Frame::Datagram(b"x")), b"\x00x");
+        assert_eq!(
+            encode(&Frame::Bi {
+                id: 2,
+                flags: BI_FIN,
+                bytes: b"ok",
+            }),
+            b"\x07\x00\x00\x00\x02\x01ok"
+        );
     }
 
     #[test]
@@ -126,7 +165,8 @@ mod tests {
         assert_eq!(decode(b""), None);
         assert_eq!(decode(b"\x05abc"), None);
         assert_eq!(decode(b"\x06x"), None);
-        assert_eq!(decode(b"\x07"), None);
+        assert_eq!(decode(b"\x07\x00\x00\x00"), None);
+        assert_eq!(decode(b"\x08"), None);
         assert_eq!(decode(b"\x03\x00\x00\x51"), None);
         assert_eq!(decode(b"\x04\x00\x00\x00"), None);
         assert_eq!(decode(b"\x04123456789"), None);

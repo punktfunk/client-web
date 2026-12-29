@@ -6,6 +6,7 @@
 // `Host` is the management API through `@punktfunk/host`, reachable from the `ready` state.
 
 export {
+  type ClipboardLink,
   Engine,
   type EngineOptions,
   type EngineState,
@@ -32,6 +33,24 @@ export {
 export { ASPECTS, aspectOf, customSize, nearest } from "./resolutions.ts";
 export type { AudioSnapshot, AudioState } from "./audio.ts";
 export { type Catalog, Host, type HostAction, type HostInfo, type HostStatus, type LibraryEntry, type ListedProfile, statusOf, VersionSkew } from "./host.ts";
+export {
+  CLIP_FETCH_DENIED,
+  CLIP_FETCH_OK,
+  CLIP_FETCH_STALE,
+  CLIP_FETCH_UNAVAILABLE,
+  CLIP_POLICY_FILES,
+  CLIP_POLICY_TEXT,
+  CLIP_REASON_BACKEND_UNAVAILABLE,
+  CLIP_REASON_NO_FILES,
+  CLIP_REASON_NOT_PERMITTED,
+  CLIP_REASON_OK,
+  CLIP_REASON_POLICY_DISABLED,
+  CLIP_REASON_TAKEN_OVER,
+  type ClipFetchReq,
+  type ClipFetchResult,
+  type ClipServeAnswer,
+  WIRE_TEXT_MIME,
+} from "./clipwire.ts";
 export { passwordProblem, pinDigits, type UnlockForm, unlockForm, type UnlockNeed, unlockNeed } from "./unlock.ts";
 export { hideNotice, hideOffer, type HideOutcome } from "./hide.ts";
 export { refetcher, watchLibrary, type WatchIo } from "./library-watch.ts";

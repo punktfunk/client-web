@@ -11,6 +11,8 @@
 //     members are already in scope. Nothing there may be imported, and nothing outside a function
 //     body may be referenced from inside one — see `tsconfig.json`.
 
+import type { BiStream } from "./carrier/bi.ts";
+
 /**
  * How session bytes reach the host: `src/carrier/`. The engine picks one per dial; once closed,
  * a carrier says nothing more — no feed call, and a pending `open` never settles.
@@ -24,6 +26,8 @@ export interface Carrier {
   /** Open the control stream; bytes in arrive through `feed.control`. */
   openControl(): void;
   sendControl(bytes: Uint8Array): void;
+  /** Open a bidirectional transfer stream (clipboard fetches). */
+  openBi?(): Promise<BiStream>;
   close(code?: number): void;
   /** Smoothed round trip in µs, 0 when unknown. */
   rttUs(): number;
@@ -100,6 +104,10 @@ export interface PunktfunkModule {
   /** The secret the next `Hello` sends after itself: `len` bytes of UTF-8 at `ptr`, and whether
    *  to stay signed in. `0` when the wire refuses it. */
   _pf_session_unlock?(ptr: number, len: number, stay: number): number;
+  /** Toggle shared clipboard sync on the host (`ClipControl`). */
+  _pf_clip_control?(enabled: number, flags: number): void;
+  /** Announce a browser clipboard offer (`ClipOffer`); `\n`-separated MIMEs at `ptr`. */
+  _pf_clip_offer?(seq: number, mimesPtr: number, mimesLen: number): void;
   /** `Pending` frames since `Hello`: the host admitted this device and holds the dial. */
   _pf_session_pending?(): number;
   /** Drain the ring and hand each finished access unit to the page. Returns how many. */
@@ -229,6 +237,10 @@ export interface PunktfunkModule {
   __pfOnData?: () => void;
   /** A host pointer bitmap: straight-alpha RGBA, copied out of wasm memory. */
   __pfOnCursorShape?: (serial: number, w: number, h: number, hotX: number, hotY: number, rgba: Uint8Array) => void;
+  /** Host clipboard state ack or unsolicited update (`ClipState`). */
+  __pfOnClipState?: (enabled: boolean, policy: number, reason: number) => void;
+  /** Host clipboard offer (`ClipOffer`). */
+  __pfOnClipOffer?: (seq: number, mimes: string[]) => void;
   /** The negotiated video format, once `Welcome` has been read. */
   __pfOnVideoConfig?: (
     codec: number,

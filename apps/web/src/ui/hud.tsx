@@ -3,16 +3,16 @@
 
 import { packaged, tvBack } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
-import { Maximize, Menu, MousePointer2, Settings } from "lucide-react";
+import { Clipboard, Maximize, Menu, MousePointer2, Settings, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { type JSX, type KeyboardEvent as ReactKeyboardEvent, useEffect, useState } from "react";
+import { type JSX, type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from "react";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { m } from "../paraglide/messages.js";
 import { bare } from "./pieces.tsx";
 import { StatsOverlay } from "./stats-panel.tsx";
-import type { Actions, Screen, SessionStats } from "./types.ts";
+import type { Actions, ClipboardUi, Screen, SessionStats } from "./types.ts";
 
 /** How long the pointer must rest before the toolbar hides. */
 const HIDE_AFTER_MS = 2600;
@@ -74,7 +74,7 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
         aria-label={m.browser_hud_toolbar_a11y()}
         className={cn(
           "pointer-events-auto m-3 flex max-w-[calc(100vw-1.5rem)] items-center gap-2 rounded-full border border-border bg-card/95 py-1.5 pr-2 pl-3 shadow-lg transition-[opacity,transform] duration-400 *:shrink-0",
-          idle && !screen.diagnostics && "pointer-events-none -translate-y-2 opacity-0",
+          idle && !screen.diagnostics && !screen.clipboard?.open && "pointer-events-none -translate-y-2 opacity-0",
         )}
       >
         {/* The quality dot doubles as the diagnostics toggle. */}
@@ -102,6 +102,18 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
         >
           <MousePointer2 className="size-4" />
         </Button>
+        {screen.clipboard && (
+          <Button
+            size="icon"
+            variant={screen.clipboard.pending ? "secondary" : "ghost"}
+            aria-pressed={screen.clipboard.open}
+            aria-label={m.browser_clipboard_title()}
+            title={m.browser_clipboard_title()}
+            onClick={() => actions.openClipboard(!screen.clipboard?.open)}
+          >
+            <Clipboard className="size-4" />
+          </Button>
+        )}
         <Button size="icon" variant="ghost" aria-label={m.browser_hud_settings_a11y()} title={m.browser_hud_settings_a11y()} onClick={() => actions.openSettings(true)}>
           <Settings className="size-4" />
         </Button>
@@ -121,6 +133,15 @@ export function Hud({ screen, actions }: { screen: Extract<Screen, { kind: "stre
             className="pointer-events-auto fixed top-[calc(3.5rem+var(--pf-inset))] left-1/2 w-[min(22rem,calc(100vw-2*var(--pf-inset)))] -translate-x-1/2"
           >
             <QuickMenu screen={screen} actions={actions} />
+          </motion.div>
+        )}
+        {screen.clipboard?.open && (
+          <motion.div
+            key="clipboard"
+            {...DROP}
+            className="pointer-events-auto fixed top-[calc(3.5rem+var(--pf-inset))] left-1/2 w-[min(30rem,calc(100vw-2*var(--pf-inset)))] -translate-x-1/2"
+          >
+            <ClipboardDialog clipboard={screen.clipboard} actions={actions} />
           </motion.div>
         )}
         {/* The room the statistics have: under the toolbar, and clear of a notch at the sides. */}
@@ -245,6 +266,35 @@ function QuickMenu({ screen, actions }: { screen: Extract<Screen, { kind: "strea
         {m.ring_mic()}
         <span className="ml-auto text-muted-foreground">{MIC_STATE[screen.stats.mic ?? "off"]()}</span>
       </Button>
+      {screen.clipboard && (
+        <>
+          <Button
+            role="menuitem"
+            variant="ghost"
+            className={item}
+            disabled={
+              screen.clipboard.status === "disabled" ||
+              screen.clipboard.status === "denied" ||
+              screen.clipboard.status === "unavailable"
+            }
+            onClick={() => actions.toggleClipboard()}
+          >
+            {m.ring_clipboard()}
+            <span className="ml-auto text-muted-foreground">{CLIPBOARD_STATE[screen.clipboard.status]()}</span>
+          </Button>
+          <Button
+            role="menuitem"
+            variant="ghost"
+            className={item}
+            onClick={() => {
+              actions.openMenu(false);
+              actions.openClipboard(true);
+            }}
+          >
+            {m.browser_clipboard_open()}
+          </Button>
+        </>
+      )}
       <Button role="menuitem" variant="ghost" className={item} onClick={() => actions.fullscreen()}>
         {m.browser_ring_fullscreen()}
       </Button>
@@ -264,6 +314,150 @@ const MIC_STATE: Record<NonNullable<SessionStats["mic"]>, () => string> = {
   denied: () => m.browser_ring_mic_blocked(),
   unsupported: () => m.browser_ring_mic_unsupported(),
 };
+
+/** The shared clipboard row's state, as the player reads it. */
+const CLIPBOARD_STATE: Record<ClipboardUi["status"], () => string> = {
+  on: () => m.browser_ring_stats_on(),
+  off: () => m.browser_ring_stats_off(),
+  disabled: () => m.browser_clipboard_disabled(),
+  denied: () => m.browser_clipboard_denied(),
+  unavailable: () => m.ring_clipboard_unavailable(),
+};
+
+/** In-stream manual and automatic text clipboard dialog. `data-pf-keys="local"` keeps typing,
+ *  copy/paste shortcuts, and Escape strictly inside the browser rather than forwarding to host. */
+function ClipboardDialog({ clipboard, actions }: { clipboard: ClipboardUi; actions: Actions }): JSX.Element {
+  const [draft, setDraft] = useState(clipboard.text);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const blocked =
+    clipboard.status === "disabled" || clipboard.status === "denied" || clipboard.status === "unavailable";
+
+  useEffect(() => {
+    const close = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || tvBack(e)) {
+        e.preventDefault();
+        actions.openClipboard(false);
+      }
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [actions]);
+
+  const send = async () => {
+    if (busy || blocked) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const res = await actions.sendClipboard(draft);
+      setNote({ text: res.note, error: !res.ok });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pull = async () => {
+    if (busy || blocked) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const res = await actions.pullClipboard();
+      if (res.ok && res.text !== undefined) setDraft(res.text);
+      if (res.note) setNote({ text: res.note, error: !res.ok });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    if (busy) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const res = await actions.copyClipboard(draft);
+      if (!res.ok) {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }
+      setNote({ text: res.note, error: !res.ok });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      role="dialog"
+      aria-label={m.browser_clipboard_title()}
+      data-pf-keys="local"
+      className="flex flex-col gap-3 bg-card/95 p-4 shadow-xl"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold">{m.browser_clipboard_title()}</h2>
+          <p className="text-xs text-muted-foreground">{m.browser_clipboard_hint()}</p>
+        </div>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={m.common_close()}
+          onClick={() => actions.openClipboard(false)}
+        >
+          <X className="size-4" />
+        </Button>
+      </div>
+      {blocked ? (
+        <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          {clipboard.refusal ?? CLIPBOARD_STATE[clipboard.status]()}
+        </p>
+      ) : (
+        <>
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-3 py-2 text-xs">
+            <span>{m.browser_clipboard_sync()}</span>
+            <Button
+              size="sm"
+              variant={clipboard.status === "on" ? "secondary" : "outline"}
+              aria-pressed={clipboard.status === "on"}
+              onClick={() => actions.toggleClipboard()}
+            >
+              {CLIPBOARD_STATE[clipboard.status]()}
+            </Button>
+          </div>
+          <textarea
+            ref={inputRef}
+            autoFocus
+            rows={5}
+            value={draft}
+            placeholder={m.browser_clipboard_placeholder()}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                void send();
+              }
+            }}
+            className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy} onClick={() => void send()}>
+              {m.browser_clipboard_send()}
+            </Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void pull()}>
+              {m.browser_clipboard_pull()}
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy || !draft} onClick={() => void copy()}>
+              {m.browser_clipboard_copy()}
+            </Button>
+          </div>
+          {note && (
+            <p className={cn("text-xs", note.error ? "text-destructive" : "text-muted-foreground")}>{note.text}</p>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
 
 /** What only a browser measures, as one sentence of the statistics. */
 const browserLine = (s: SessionStats): string =>

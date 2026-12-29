@@ -2,6 +2,7 @@
 // other in how a datagram lands in the ring or a control chunk crosses into wasm memory.
 
 import type { PunktfunkModule } from "../emscripten.ts";
+import type { BiStream } from "./bi.ts";
 
 /** What a carrier hands the wasm side. */
 export interface Feed {
@@ -11,6 +12,8 @@ export interface Feed {
   control(bytes: Uint8Array): void;
   /** One whole stream the host opened: why it is about to close, as one `Refused` frame. */
   uni(bytes: Uint8Array): void;
+  /** One bidirectional stream opened by the host (clipboard fetch). */
+  bi?(stream: BiStream): void;
   /** The control stream is open. */
   controlReady(): void;
   /** The session closed: the host's code and reason, or `-1` for a transport failure. */

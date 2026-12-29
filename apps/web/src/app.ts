@@ -59,6 +59,7 @@ import {
   wakingLine,
   watchLibrary,
 } from "@punktfunk/stream";
+import { ClipboardSession, domBrowserClipboard, isLocalTarget } from "./clipboard.ts";
 import { type Configured, readConfig, type ServerConfig } from "./config.ts";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
@@ -192,6 +193,11 @@ class App {
   private settingsOpen = false;
   /** The quick menu over a live picture; closed whenever the stream is not. */
   private menuOpen = false;
+  /** The clipboard dialog over a live picture; closed whenever the stream is not. */
+  private clipboardOpen = false;
+  /** Bidirectional text clipboard sync for the active stream. */
+  private clipboard: ClipboardSession | null = null;
+  private clipboardDetach: (() => void) | null = null;
   private prefs: Settings = settings.get();
   private resizeTimer = 0;
   /** This page went fullscreen for a stream, and goes back when the stream's page returns. */
@@ -270,12 +276,56 @@ class App {
       },
       openMenu: (on) => {
         this.menuOpen = on;
-        if (on) void this.findStreamGame();
+        if (on) {
+          this.clipboardOpen = false;
+          void this.findStreamGame();
+        }
         this.render(engine.current);
       },
       fullscreen: () => engine.fullscreen(),
       cycleStats: () => engine.cycleStats(),
       toggleMic: () => engine.toggleMic(),
+      toggleClipboard: () => {
+        this.prefs = settings.set({ clipboardSync: !this.prefs.clipboardSync });
+        this.clipboard?.setEnabled(this.prefs.clipboardSync);
+        this.render(engine.current);
+      },
+      openClipboard: (on) => {
+        this.clipboardOpen = on;
+        if (on) {
+          this.menuOpen = false;
+          engine.capturePointer(false);
+        }
+        this.render(engine.current);
+      },
+      sendClipboard: async (text) => {
+        if (!this.clipboard) return { ok: false, note: m.ring_clipboard_unavailable() };
+        const res = await this.clipboard.sendManual(text);
+        if (res.ok) return { ok: true, note: m.browser_clipboard_sent() };
+        if (res.kind === "too_large") return { ok: false, note: m.browser_clipboard_too_large() };
+        return { ok: false, note: res.error ?? m.common_error() };
+      },
+      pullClipboard: async () => {
+        if (!this.clipboard) return { ok: false, note: m.ring_clipboard_unavailable() };
+        const res = await this.clipboard.pullManual();
+        if (!res.ok) {
+          const note =
+            res.kind === "unavailable"
+              ? m.ring_clipboard_unavailable()
+              : res.kind === "too_large"
+                ? m.browser_clipboard_pull_too_large()
+                : m.browser_clipboard_pull_failed();
+          return { ok: false, note };
+        }
+        if (res.text === null) return { ok: true, text: "", note: m.browser_clipboard_empty() };
+        return { ok: true, text: res.text };
+      },
+      copyClipboard: async (text) => {
+        const ok = await (this.clipboard ? this.clipboard.copyToBrowser(text) : Promise.resolve(false));
+        return ok
+          ? { ok: true, note: m.browser_clipboard_copied() }
+          : { ok: false, note: m.browser_clipboard_write_failed() };
+      },
       consoleMode: (on) => {
         const url = new URL(location.href);
         if (on) url.searchParams.set("ui", "console");
@@ -320,7 +370,19 @@ class App {
     if (packaged()) this.watchSleep();
     engine.onMenu(() => {
       this.menuOpen = !this.menuOpen;
-      if (this.menuOpen) void this.findStreamGame();
+      if (this.menuOpen) {
+        this.clipboardOpen = false;
+        void this.findStreamGame();
+      }
+      this.render(engine.current);
+    });
+    engine.onClipboard(() => {
+      if (engine.current.kind !== "streaming" || !this.clipboard) return;
+      this.clipboardOpen = !this.clipboardOpen;
+      if (this.clipboardOpen) {
+        this.menuOpen = false;
+        engine.capturePointer(false);
+      }
       this.render(engine.current);
     });
     engine.onState((s) => this.render(s));
@@ -348,7 +410,11 @@ class App {
     if (this.watch && (s.kind !== "ready" || s.origin !== this.watch.origin)) this.pauseWatch();
     if (s.kind !== "streaming") {
       this.menuOpen = false;
+      this.clipboardOpen = false;
       this.streamGame = null;
+      this.stopClipboard();
+    } else if (!this.clipboard) {
+      this.startClipboard();
     }
     // The exit hint: armed on the edge into a stream, dropped by its timer or the stream's end.
     const streaming = s.kind === "streaming";
@@ -509,6 +575,17 @@ class App {
           ...(menuHint ? { menuHint } : {}),
           ...(this.streamGame ? { endGame: this.streamGame.title } : {}),
           ...(this.streamNotice ? { notice: this.streamNotice } : {}),
+          ...(this.clipboard
+            ? {
+                clipboard: {
+                  status: this.clipboard.status,
+                  open: this.clipboardOpen,
+                  text: this.clipboard.pendingCopy ?? this.clipboard.hostText,
+                  pending: this.clipboard.pendingCopy !== null,
+                  ...(this.clipboard.refusalReason ? { refusal: this.clipboard.refusalReason } : {}),
+                },
+              }
+            : {}),
         });
       }
       case "error": {
@@ -1228,6 +1305,68 @@ class App {
       // Unanswered, the menu keeps what it last knew.
     }
     this.render(this.engine.current);
+  }
+
+  /** Start bidirectional text clipboard sync for the live stream. */
+  private startClipboard(): void {
+    const link = this.engine.clipboardLink();
+    if (!link || this.clipboard) return;
+    const session = new ClipboardSession(
+      link,
+      domBrowserClipboard(),
+      {
+        onChange: () => {
+          if (this.engine.current.kind === "streaming") this.render(this.engine.current);
+        },
+        onPendingCopy: () => {
+          this.ui.notify(m.browser_clipboard_ready(), undefined, {
+            label: m.appupdate_copy(),
+            run: () => {
+              void session.copyToBrowser().then((ok) => {
+                if (ok) this.ui.notify(m.browser_clipboard_copied());
+                else this.ui.notify(m.browser_clipboard_write_failed(), "error");
+              });
+            },
+          });
+        },
+      },
+      this.prefs.clipboardSync,
+    );
+    const onFocus = () => void session.syncFromBrowser();
+    const onPointerDown = (e: PointerEvent) => {
+      if (isLocalTarget(e.target)) return;
+      void session.syncFromBrowser();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isLocalTarget(e.target)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        void session.syncFromBrowser();
+      }
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (isLocalTarget(e.target)) return;
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (text) void session.onDomPaste(text);
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("keydown", onKeyDown, { capture: true, passive: true });
+    window.addEventListener("paste", onPaste);
+    this.clipboard = session;
+    this.clipboardDetach = () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("paste", onPaste);
+    };
+    session.start();
+  }
+
+  private stopClipboard(): void {
+    this.clipboardDetach?.();
+    this.clipboardDetach = null;
+    this.clipboard?.stop();
+    this.clipboard = null;
   }
 
   /** The library entry of the title this device left running. */

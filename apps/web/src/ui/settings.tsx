@@ -71,6 +71,7 @@ const ACTION_LABEL: Readonly<Record<Action, () => string>> = {
   disconnect_linger: () => m.ring_disconnect_linger(),
   stats: () => m.ring_stats(),
   mic: () => m.ring_mic(),
+  clipboard: () => m.ring_clipboard(),
   fullscreen: () => m.ring_fullscreen(),
   release_input: () => m.ring_release_input(),
   mouse_mode: () => m.ring_mouse_mode(),

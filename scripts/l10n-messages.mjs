@@ -8,7 +8,7 @@
 // `apps/web/project.inlang/settings.json`. The shipped list has one source: `locales.json`. A
 // language the monorepo has not shipped is a draft and is not copied.
 
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkout } from "../packages/stream/src/checkout.testing.ts";
@@ -26,11 +26,17 @@ rmSync(join(web, "l10n"), { recursive: true, force: true });
 for (const part of PARTS) {
   mkdirSync(join(web, "l10n", part), { recursive: true });
   for (const locale of locales) {
+    const dest = join(web, "l10n", part, `${locale}.json`);
     try {
-      copyFileSync(join(crate, "messages", part, `${locale}.json`), join(web, "l10n", part, `${locale}.json`));
+      copyFileSync(join(crate, "messages", part, `${locale}.json`), dest);
     } catch (e) {
       // A part may lack a shipped language; it reads the source's text. The source itself may not be absent.
       if (e.code !== "ENOENT" || locale === source) throw e;
+    }
+    const extra = join(web, "l10n-extra", part, `${locale}.json`);
+    if (existsSync(extra) && existsSync(dest)) {
+      const merged = { ...read(extra), ...read(dest) };
+      writeFileSync(dest, `${JSON.stringify(merged, null, 2)}\n`);
     }
   }
 }

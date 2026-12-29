@@ -3,6 +3,7 @@
 // moves bytes both ways; `frame.ts` is the whole contract between the two.
 
 import type { Carrier } from "../emscripten.ts";
+import { BiMux, type BiStream } from "./bi.ts";
 import type { Feed } from "./feed.ts";
 import { decode, encode, type Frame, TAG } from "./frame.ts";
 import { hostWord } from "../words.ts";
@@ -45,6 +46,7 @@ export class WsCarrier implements Carrier {
   private bridgeRtt = 0;
   /** Pings since the last pong; `-1` until the first, while the server is still dialling. */
   private unanswered = -1;
+  private readonly bi: BiMux;
 
   constructor(
     private readonly feed: Feed,
@@ -52,7 +54,14 @@ export class WsCarrier implements Carrier {
     /** This browser's pass when it covers the host: the paired pool. Without one, the pairing
      *  pool, which reaches only the plane the host published. */
     private readonly pass: Uint8Array | null = null,
-  ) {}
+  ) {
+    this.bi = new BiMux(
+      (f) => this.send(f),
+      (stream) => {
+        if (this.live) this.feed.bi?.(stream);
+      },
+    );
+  }
 
   open(): Promise<void> {
     const ws = new WebSocket(this.url);
@@ -109,6 +118,11 @@ export class WsCarrier implements Carrier {
     if (this.ctl) this.send({ tag: TAG.CONTROL, bytes });
   }
 
+  openBi(): Promise<BiStream> {
+    if (!this.live) return Promise.reject(new Error("bridge not open"));
+    return Promise.resolve(this.bi.open());
+  }
+
   // Tag 3 carries the close code to the host: `QUIT_CLOSE_CODE` ends the title, 0 leaves it running.
   close(code?: number): void {
     const ws = this.ws;
@@ -132,6 +146,8 @@ export class WsCarrier implements Carrier {
         return this.feed.control(f.bytes);
       case TAG.UNI:
         return this.feed.uni(f.bytes);
+      case TAG.BI:
+        return this.bi.receive(f.id, f.flags, f.bytes);
       case TAG.CLOSE:
         return this.end(f.code, f.reason);
       case TAG.PING: {
@@ -161,6 +177,7 @@ export class WsCarrier implements Carrier {
 
   private stop(): void {
     clearInterval(this.ping);
+    this.bi.closeAll();
     this.ws = null;
     this.live = false;
     this.ctl = false;

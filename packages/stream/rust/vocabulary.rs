@@ -97,9 +97,7 @@ const NOT_READ: &[u64] = &[
     reg::MSG_SESSION_CAPS,
     // Sent only under `FEATURE_HOST_DECIDES`, which the page does not offer.
     reg::MSG_RATE_LINE,
-    // The page never turns the shared clipboard on.
-    reg::MSG_CLIP_STATE,
-    reg::MSG_CLIP_OFFER,
+    // Clipboard fetches ride transfer bi-streams (`src/clipwire.ts`), not the control stream.
     reg::MSG_CLIP_FETCH,
     reg::MSG_CLIP_FETCH_HDR,
     // Sent only under `FEATURE_PAD_WRITES`, which the page does not offer.

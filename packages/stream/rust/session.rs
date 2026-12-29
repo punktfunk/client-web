@@ -30,9 +30,10 @@ use punktfunk_core::quic::v2::msg::{
 };
 use punktfunk_core::quic::v2::registry as reg;
 use punktfunk_core::quic::{
-    AccessUpdate, AuthChallenge, BitrateChanged, Codec, CodecPreference, CursorRenderMode,
-    CursorShape, Hello, HostLoad, LaunchOutcome, LinkFacts, PairChallenge, PairResult, PipelineGap,
-    Reconfigure, Reconfigured, Refused, SetBitrate,
+    AccessUpdate, AuthChallenge, BitrateChanged, ClipControl, ClipKind, ClipOffer, ClipState,
+    Codec, CodecPreference, CursorRenderMode, CursorShape, Hello, HostLoad, LaunchOutcome,
+    LinkFacts, PairChallenge, PairResult, PipelineGap, Reconfigure, Reconfigured, Refused,
+    SetBitrate,
 };
 use punktfunk_core::reanchor::GateVerdict;
 use punktfunk_core::session::{MediaV2, Session};
@@ -386,6 +387,49 @@ pub unsafe extern "C" fn pf_session_unlock(ptr: *const u8, len: u32, stay: i32) 
     i32::from(held)
 }
 
+/// Toggle shared clipboard sync on the host control stream (`ClipControl`).
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_clip_control(enabled: i32, flags: u32) {
+    let live = CLIENT.with(|c| c.borrow().phase == Phase::Live);
+    if !live {
+        return;
+    }
+    let msg = ClipControl {
+        enabled: enabled != 0,
+        flags: flags as u8,
+    };
+    send_frame(&msg.encode_v2());
+}
+
+/// Announce a browser clipboard offer on the host control stream (`ClipOffer`). `mimes_ptr`
+/// points to `\n`-separated wire MIME strings (empty = clear offer).
+///
+/// # Safety
+/// `mimes_ptr` must point to `mimes_len` readable bytes for this call, or `mimes_len == 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pf_clip_offer(seq: u32, mimes_ptr: *const u8, mimes_len: u32) {
+    let live = CLIENT.with(|c| c.borrow().phase == Phase::Live);
+    if !live {
+        return;
+    }
+    let raw = if mimes_ptr.is_null() || mimes_len == 0 {
+        ""
+    } else {
+        // SAFETY: caller guarantees `mimes_len` readable bytes at `mimes_ptr` for this call.
+        let bytes = unsafe { std::slice::from_raw_parts(mimes_ptr, mimes_len as usize) };
+        std::str::from_utf8(bytes).unwrap_or_default()
+    };
+    let kinds = raw
+        .split('\n')
+        .filter(|s| !s.is_empty())
+        .map(|mime| ClipKind {
+            mime: mime.to_owned(),
+            size_hint: 0,
+        })
+        .collect();
+    send_frame(&ClipOffer { seq, kinds }.encode_v2());
+}
+
 /// `Pending` frames the host sent since `Hello`. Non-zero: it admitted this device and holds
 /// the dial, for an approval or while a profile's desktop starts.
 #[unsafe(no_mangle)]
@@ -440,6 +484,10 @@ unsafe extern "C" {
         rgba: *const u8,
         len: u32,
     );
+    /// Host clipboard state ack or unsolicited policy/backend update (`ClipState`).
+    fn pf_clip_state(enabled: u32, policy: u32, reason: u32);
+    /// Host clipboard offer (`ClipOffer`): `\n`-separated wire MIMEs, borrowed for the call.
+    fn pf_clip_offer_recv(seq: u32, mimes: *const u8, len: u32);
 }
 
 /// Write one whole frame (`type ‖ len ‖ body`) to the control stream.
@@ -847,6 +895,32 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
         }
         // `Pending` repeats while the host decides or a profile's desktop starts; the page
         // shows its own wait.
+        ClipState::TYPE => {
+            if let Ok(st) = ClipState::from_body(body) {
+                // SAFETY: plain integers to a JavaScript function that returns before this does.
+                unsafe {
+                    pf_clip_state(
+                        u32::from(st.enabled),
+                        u32::from(st.policy),
+                        u32::from(st.reason),
+                    )
+                };
+            }
+        }
+        ClipOffer::TYPE => {
+            if let Ok(offer) = ClipOffer::from_body(body) {
+                let joined = offer
+                    .kinds
+                    .iter()
+                    .map(|k| k.mime.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // SAFETY: the string is borrowed for a call into JavaScript that copies it.
+                unsafe {
+                    pf_clip_offer_recv(offer.seq, joined.as_ptr(), joined.len() as u32);
+                }
+            }
+        }
         reg::MSG_PENDING => c.pending = c.pending.wrapping_add(1),
         _ => {}
     }

@@ -3,6 +3,7 @@
 
 import type { Carrier } from "../emscripten.ts";
 import { hexBytes } from "../tunnel.ts";
+import type { BiStream } from "./bi.ts";
 import type { Feed } from "./feed.ts";
 
 export class WtCarrier implements Carrier {
@@ -69,6 +70,11 @@ export class WtCarrier implements Carrier {
           readUnis(wt.incomingUnidirectionalStreams, (bytes) => {
             if (live()) this.feed.uni(bytes);
           });
+          if (wt.incomingBidirectionalStreams) {
+            void each(wt.incomingBidirectionalStreams, (stream) => {
+              if (live()) this.feed.bi?.(stream);
+            });
+          }
           void each(datagrams.readable, (d) => {
             if (live()) this.feed.datagram(d);
           });
@@ -114,6 +120,11 @@ export class WtCarrier implements Carrier {
 
   sendControl(bytes: Uint8Array): void {
     this.ctl?.write(bytes).catch(() => {});
+  }
+
+  openBi(): Promise<BiStream> {
+    if (!this.wt || !this.opened) return Promise.reject(new Error("webtransport not open"));
+    return this.wt.createBidirectionalStream();
   }
 
   close(code?: number): void {

@@ -9,6 +9,16 @@
 // trust or the session lives in a renderer.
 
 import type { AudioSnapshot, HudCorner, KnownHost, LibraryEntry, Reach, ScreenPick, ScreenTargets, Settings, StatsPanel, UnlockForm } from "@punktfunk/stream";
+import type { ClipboardStatus } from "../clipboard.ts";
+
+/** State of the in-stream shared clipboard, for the quick menu and clipboard dialog. */
+export interface ClipboardUi {
+  status: ClipboardStatus;
+  open: boolean;
+  text: string;
+  pending: boolean;
+  refusal?: string;
+}
 
 /** Everything worth showing about a live session. */
 export interface SessionStats {
@@ -173,6 +183,7 @@ type ScreenBody =
       menuHint?: string;
       endGame?: string;
       notice?: string;
+      clipboard?: ClipboardUi;
     }
   /**
    * The settings sheet. It renders over whatever screen was showing — including a live one —
@@ -275,6 +286,16 @@ export interface Actions {
   cycleStats(): void;
   /** Turn the microphone on or off. From a gesture: the browser asks for permission. */
   toggleMic(): void;
+  /** Toggle automatic browser-to-host clipboard sync. */
+  toggleClipboard(): void;
+  /** Open or close the in-stream Clipboard dialog. */
+  openClipboard(on: boolean): void;
+  /** Manually send `text` to the host clipboard. */
+  sendClipboard(text: string): Promise<{ ok: boolean; note: string }>;
+  /** Manually read the current host clipboard text. */
+  pullClipboard(): Promise<{ ok: boolean; text?: string; note?: string }>;
+  /** Copy `text` into the local browser clipboard inside a click gesture. */
+  copyClipboard(text: string): Promise<{ ok: boolean; note: string }>;
   openSettings(on: boolean): void;
   /** A sidebar entry. Leaving a flow half-way through (pairing, a certificate) cancels it. */
   navigate(tab: Tab): void;

@@ -20,13 +20,14 @@ use axum::extract::ws::{close_code, CloseFrame, Message, Utf8Bytes, WebSocket, W
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
 use axum::http::{header, request::Parts, StatusCode};
 use axum::response::{IntoResponse, Response};
-use frame::Frame;
+use frame::{Frame, BI_FIN, BI_RESET};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use punktfunk_core::provenance::CLIENT_ADDR_UNKNOWN;
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::task::JoinSet;
@@ -35,6 +36,10 @@ use wtransport::error::ConnectionError;
 use wtransport::{Connection, RecvStream, SendStream, VarInt};
 
 const MAX_MESSAGE: usize = 1 << 20;
+const BI_CHUNK: usize = 64 * 1024;
+const MAX_OPEN_BI: usize = 16;
+const BI_QUEUE: usize = 128;
+const BI_CANCELLED_CODE: u32 = 0x70;
 const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// A WebSocket ping this often; three unanswered and the TCP leg is dead.
 const PING: Duration = Duration::from_secs(10);
@@ -305,14 +310,16 @@ async fn relay(socket: WebSocket, conn: &Connection, counts: &Arc<Counts>) -> u3
     let (reliable, reliable_rx) = mpsc::channel(QUEUE);
     let writer = tokio::spawn(to_page(sink, datagrams_rx, reliable_rx));
     let mut pumps = JoinSet::new();
+    let bi_sends: BiSends = Arc::new(Mutex::new(HashMap::new()));
     pumps.spawn(host_datagrams(conn.clone(), datagrams, counts.clone()));
     pumps.spawn(host_unis(conn.clone(), reliable.clone()));
+    pumps.spawn(host_bis(conn.clone(), reliable.clone(), bi_sends.clone()));
 
     let end = tokio::select! {
         biased;
         e = conn.closed() => Err(e),
         // A page side that ends because the host went is the host's close.
-        end = from_page(&mut page, conn, &reliable, &mut pumps, counts) => {
+        end = from_page(&mut page, conn, &reliable, &mut pumps, &bi_sends, counts) => {
             conn.closed().now_or_never().map_or(Ok(end), Err)
         }
     };
@@ -366,6 +373,7 @@ async fn from_page(
     conn: &Connection,
     reliable: &Sender<Message>,
     pumps: &mut JoinSet<()>,
+    bi_sends: &BiSends,
     counts: &Counts,
 ) -> End {
     let mut control: Option<SendStream> = None;
@@ -411,6 +419,9 @@ async fn from_page(
                 }
             }
             Some(Frame::Pong { .. }) => {}
+            Some(Frame::Bi { id, flags, bytes }) => {
+                on_page_bi(conn, reliable, bi_sends, id, flags, bytes);
+            }
             Some(Frame::Uni(_) | Frame::Pass(_) | Frame::Pair) | None => return End::Protocol,
         }
     }
@@ -452,6 +463,159 @@ async fn host_unis(conn: Connection, out: Sender<Message>) {
 
 async fn open_control(conn: &Connection) -> anyhow::Result<(SendStream, RecvStream)> {
     Ok(conn.open_bi().await?.await?)
+}
+
+type BiSends = Arc<Mutex<HashMap<u32, mpsc::Sender<(Vec<u8>, u8)>>>>;
+
+/// Host-initiated bidirectional streams (clipboard fetches) forwarded over WebSocket as
+/// odd-numbered [`Frame::Bi`] streams.
+async fn host_bis(conn: Connection, out: Sender<Message>, bi_sends: BiSends) {
+    let mut next_id: u32 = 1;
+    while let Ok((tx, rx)) = conn.accept_bi().await {
+        let id = next_id;
+        next_id = next_id.wrapping_add(2);
+        if next_id == 0 {
+            next_id = 1;
+        }
+        let (chunk_tx, chunk_rx) = mpsc::channel(BI_QUEUE);
+        {
+            let mut map = bi_sends.lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= MAX_OPEN_BI {
+                drop(map);
+                let mut tx = tx;
+                let _ = tx.reset(VarInt::from_u32(BI_CANCELLED_CODE));
+                continue;
+            }
+            map.insert(id, chunk_tx);
+        }
+        tokio::spawn(pump_bi_read(id, rx, out.clone()));
+        tokio::spawn(pump_bi_write(id, tx, chunk_rx, bi_sends.clone()));
+    }
+}
+
+fn on_page_bi(
+    conn: &Connection,
+    out: &Sender<Message>,
+    bi_sends: &BiSends,
+    id: u32,
+    flags: u8,
+    bytes: &[u8],
+) {
+    let existing = bi_sends
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .cloned();
+    if let Some(tx) = existing {
+        if tx.try_send((bytes.to_vec(), flags)).is_err() {
+            bi_sends
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+        }
+        return;
+    }
+    if id & 1 != 0 || flags & BI_RESET != 0 {
+        return;
+    }
+    let (chunk_tx, chunk_rx) = mpsc::channel(BI_QUEUE);
+    {
+        let mut map = bi_sends.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_OPEN_BI {
+            drop(map);
+            let reset = frame::encode(&Frame::Bi {
+                id,
+                flags: BI_RESET,
+                bytes: &[],
+            });
+            let out = out.clone();
+            tokio::spawn(async move {
+                let _ = out.send(Message::Binary(reset.into())).await;
+            });
+            return;
+        }
+        let _ = chunk_tx.try_send((bytes.to_vec(), flags));
+        map.insert(id, chunk_tx);
+    }
+    let (conn, out, bi_sends) = (conn.clone(), out.clone(), bi_sends.clone());
+    tokio::spawn(async move {
+        let Ok((tx, rx)) = open_control(&conn).await else {
+            bi_sends
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            let reset = frame::encode(&Frame::Bi {
+                id,
+                flags: BI_RESET,
+                bytes: &[],
+            });
+            let _ = out.send(Message::Binary(reset.into())).await;
+            return;
+        };
+        tokio::spawn(pump_bi_read(id, rx, out));
+        pump_bi_write(id, tx, chunk_rx, bi_sends).await;
+    });
+}
+
+async fn pump_bi_read(id: u32, mut rx: RecvStream, out: Sender<Message>) {
+    let mut buf = vec![0u8; BI_CHUNK];
+    loop {
+        match rx.read(&mut buf).await {
+            Ok(Some(n)) => {
+                let msg = frame::encode(&Frame::Bi {
+                    id,
+                    flags: 0,
+                    bytes: &buf[..n],
+                });
+                if out.send(Message::Binary(msg.into())).await.is_err() {
+                    return;
+                }
+            }
+            Ok(None) => {
+                let fin = frame::encode(&Frame::Bi {
+                    id,
+                    flags: BI_FIN,
+                    bytes: &[],
+                });
+                let _ = out.send(Message::Binary(fin.into())).await;
+                return;
+            }
+            Err(_) => {
+                let reset = frame::encode(&Frame::Bi {
+                    id,
+                    flags: BI_RESET,
+                    bytes: &[],
+                });
+                let _ = out.send(Message::Binary(reset.into())).await;
+                return;
+            }
+        }
+    }
+}
+
+async fn pump_bi_write(
+    id: u32,
+    mut tx: SendStream,
+    mut rx: mpsc::Receiver<(Vec<u8>, u8)>,
+    bi_sends: BiSends,
+) {
+    while let Some((bytes, flags)) = rx.recv().await {
+        if flags & BI_RESET != 0 {
+            let _ = tx.reset(VarInt::from_u32(BI_CANCELLED_CODE));
+            break;
+        }
+        if !bytes.is_empty() && tx.write_all(&bytes).await.is_err() {
+            break;
+        }
+        if flags & BI_FIN != 0 {
+            let _ = tx.finish().await;
+            break;
+        }
+    }
+    bi_sends
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
 }
 
 async fn host_control(mut rx: RecvStream, out: Sender<Message>) {
@@ -934,5 +1098,87 @@ mod tests {
                 assert_eq!(close_code(&mut ws).await, (1008, NOT_PUBLISHED.into()));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn bi_streams_cross_both_ways() {
+        let (server, port, hash) = plane();
+        let host = tokio::spawn(async move {
+            let conn = server.accept().await.await.unwrap().accept().await.unwrap();
+            let (_ctl_tx, mut ctl_rx) = conn.accept_bi().await.unwrap();
+            assert_eq!(read_exact(&mut ctl_rx, 5).await, b"hello");
+
+            // 1. Browser-opened bi-stream (even id = 0).
+            let (mut bi_tx, mut bi_rx) = conn.accept_bi().await.unwrap();
+            let mut req = Vec::new();
+            let mut tmp = [0u8; 64];
+            while let Ok(Some(n)) = bi_rx.read(&mut tmp).await {
+                req.extend_from_slice(&tmp[..n]);
+            }
+            assert_eq!(req, b"fetch-req");
+            bi_tx.write_all(b"fetch-reply").await.unwrap();
+            bi_tx.finish().await.unwrap();
+
+            // 2. Host-opened bi-stream (odd id = 1).
+            let (mut host_tx, mut host_rx) = conn.open_bi().await.unwrap().await.unwrap();
+            host_tx.write_all(b"paste-ask").await.unwrap();
+            let mut ans = Vec::new();
+            while let Ok(Some(n)) = host_rx.read(&mut tmp).await {
+                ans.extend_from_slice(&tmp[..n]);
+            }
+            assert_eq!(ans, b"browser-text");
+            conn.close(VarInt::from_u32(0), b"");
+        });
+
+        let s = page_server("bi-streams").await;
+        let path = format!("/w/desk?port={port}&hash={}", crate::hosts::hex(&hash));
+        let mut ws = paired(&s, &path, &[]).await;
+        send(&mut ws, Frame::Control(b"hello")).await;
+
+        send(
+            &mut ws,
+            Frame::Bi {
+                id: 0,
+                flags: BI_FIN,
+                bytes: b"fetch-req",
+            },
+        )
+        .await;
+        let mut reply = Vec::new();
+        loop {
+            let m = next_binary(&mut ws).await;
+            let Some(Frame::Bi { id, flags, bytes }) = frame::decode(&m) else {
+                panic!("expected Bi frame, got {m:?}");
+            };
+            assert_eq!(id, 0);
+            reply.extend_from_slice(bytes);
+            if flags & BI_FIN != 0 {
+                break;
+            }
+        }
+        assert_eq!(reply, b"fetch-reply");
+
+        let mut ask = Vec::new();
+        let mut host_id = None;
+        while ask.len() < b"paste-ask".len() {
+            let m = next_binary(&mut ws).await;
+            let Some(Frame::Bi { id, bytes, .. }) = frame::decode(&m) else {
+                panic!("expected Bi frame, got {m:?}");
+            };
+            assert_eq!(id & 1, 1);
+            host_id = Some(id);
+            ask.extend_from_slice(bytes);
+        }
+        assert_eq!(ask, b"paste-ask");
+        send(
+            &mut ws,
+            Frame::Bi {
+                id: host_id.unwrap(),
+                flags: BI_FIN,
+                bytes: b"browser-text",
+            },
+        )
+        .await;
+        host.await.unwrap();
     }
 }

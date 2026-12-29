@@ -316,6 +316,24 @@ mergeInto(LibraryManager.library, {
     if (Module.__pfOnCursorShape) Module.__pfOnCursorShape(serial >>> 0, w, h, hx, hy, HEAPU8.slice(ptr, ptr + len));
   },
 
+  pf_clip_state: function (enabled: number, policy: number, reason: number): void {
+    // After `pf_ctl_recv` returns so handlers may send control frames without re-entering wasm.
+    const on = enabled !== 0;
+    queueMicrotask(function () {
+      if (Module.__pfOnClipState) Module.__pfOnClipState(on, policy >>> 0, reason >>> 0);
+    });
+  },
+
+  pf_clip_offer_recv__deps: ["$UTF8ToString"],
+  pf_clip_offer_recv: function (seq: number, ptr: number, len: number): void {
+    const raw = len > 0 ? UTF8ToString(ptr, len) : "";
+    const mimes = raw ? raw.split("\n") : [];
+    const s = seq >>> 0;
+    queueMicrotask(function () {
+      if (Module.__pfOnClipOffer) Module.__pfOnClipOffer(s, mimes);
+    });
+  },
+
   pf_video_config: function (codec: number, width: number, height: number, depth: number, hdr: number, fullRange: number): void {
     if (Module.__pfOnVideoConfig) Module.__pfOnVideoConfig(codec, width, height, depth, hdr !== 0, fullRange !== 0);
   },

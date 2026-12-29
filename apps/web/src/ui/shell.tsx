@@ -87,6 +87,10 @@ export const noop: Actions = {
   followLink() {}, copyLink() {},
   setAdding() {}, rename() {}, setScreen() {}, openSettings() {}, setSettings() {}, toggleCapture() {},
   showDiagnostics() {}, openMenu() {}, fullscreen() {}, cycleStats() {}, toggleMic() {},
+  toggleClipboard() {}, openClipboard() {},
+  sendClipboard: async () => ({ ok: false, note: "" }),
+  pullClipboard: async () => ({ ok: false }),
+  copyClipboard: async () => ({ ok: false, note: "" }),
   consoleMode() {}, pickProfile() {}, takeOver() {}, switchProfile() {},
   unlock() {}, setHidden: async () => ({ done: false, notice: "" }), openHidden() {},
 };

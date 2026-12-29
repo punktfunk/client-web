@@ -31,6 +31,15 @@ import { type DeviceBattery, deviceBattery, deviceName, tizen } from "./platform
 import { decodeStatsPanel, type StatsPanel } from "./stats-panel.ts";
 import { type TunnelFetch, tunnelFetch } from "./tunnel.ts";
 import { type Feed, wasmFeed } from "./carrier/feed.ts";
+import {
+  CLIP_FETCH_UNAVAILABLE,
+  type ClipFetchReq,
+  type ClipFetchResult,
+  type ClipServeAnswer,
+  HOST_CAP_CLIPBOARD,
+  runClipFetch,
+  serveClipFetch,
+} from "./clipwire.ts";
 import { WtCarrier } from "./carrier/wt.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { passFor, TooMany } from "./pass.ts";
@@ -213,10 +222,28 @@ export interface TunableOptions {
   shortcuts: string;
 }
 
+/** Session-level shared clipboard transport over the active stream's control + bi-stream plane. */
+export interface ClipboardLink {
+  /** Whether the host advertised `HOST_CAP_CLIPBOARD` in `Welcome`. */
+  readonly supported: boolean;
+  /** Send `ClipControl { enabled, flags: 0 }` over the control stream. */
+  setEnabled(on: boolean): void;
+  /** Announce a browser clipboard offer (`ClipOffer`) over the control stream. */
+  offer(seq: number, mimes: readonly string[]): void;
+  /** Fetch `mime` of host offer `seq` over a bidirectional transfer stream. */
+  fetch(seq: number, mime: string, maxBytes: number): Promise<ClipFetchResult>;
+  /** Subscribe to host `ClipState` messages. */
+  onState(fn: (enabled: boolean, policy: number, reason: number) => void): () => void;
+  /** Subscribe to host `ClipOffer` messages. */
+  onOffer(fn: (seq: number, mimes: string[]) => void): () => void;
+  /** Register the handler answering host-initiated paste fetches on inbound bi-streams. */
+  setFetchHandler(fn: ((req: ClipFetchReq) => ClipServeAnswer) | null): void;
+}
+
 /** What a shortcut can do on this page, in the quick menu's order: the editor offers these, and
  *  a binding to anything else reaches the host as plain buttons. */
 export const SHORTCUT_ACTIONS: readonly Action[] = [
-  "ring", "end_stream", "disconnect_linger", "stats", "mic", "fullscreen", "release_input", "mouse_mode",
+  "ring", "end_stream", "disconnect_linger", "stats", "mic", "clipboard", "fullscreen", "release_input", "mouse_mode",
 ];
 
 /** The bindings `blob` holds for this page: the browser's, or the Samsung set's. */
@@ -303,6 +330,10 @@ export class Engine {
   private state: EngineState = { kind: "idle" };
   private readonly listeners = new Set<(s: EngineState) => void>();
   private readonly menuListeners = new Set<() => void>();
+  private readonly clipboardListeners = new Set<() => void>();
+  private readonly clipStateListeners = new Set<(enabled: boolean, policy: number, reason: number) => void>();
+  private readonly clipOfferListeners = new Set<(seq: number, mimes: string[]) => void>();
+  private clipFetchHandler: ((req: ClipFetchReq) => ClipServeAnswer) | null = null;
   private origin: string | null = null;
   /** What `connect` was last given, so the engine's own reconnects reach the host the same way. */
   private target: string | HostTarget | null = null;
@@ -429,6 +460,11 @@ export class Engine {
           if (this.state.kind !== "streaming") this.updateSession();
         });
       },
+      bi: (stream) => {
+        void serveClipFetch(stream, (req) =>
+          this.clipFetchHandler ? this.clipFetchHandler(req) : { status: CLIP_FETCH_UNAVAILABLE },
+        );
+      },
     };
     if (opts.promptsUnlock) mod._pf_session_prompts?.(1);
     if (opts.uiCanvas) mod.__pfUiCanvas = opts.uiCanvas;
@@ -443,6 +479,12 @@ export class Engine {
     };
     mod.__pfOnRumble = (pad, low, high, lt, rt, ms) => playRumble(navigator.getGamepads(), pad, low, high, lt, rt, ms);
     mod.__pfOnCursorShape = (serial, w, h, hx, hy, rgba) => this.cursor.shape(serial, w, h, hx, hy, rgba);
+    mod.__pfOnClipState = (enabled, policy, reason) => {
+      for (const l of this.clipStateListeners) l(enabled, policy, reason);
+    };
+    mod.__pfOnClipOffer = (seq, mimes) => {
+      for (const l of this.clipOfferListeners) l(seq, mimes);
+    };
     mod.__pfOnData = () => this.mod._pf_session_pump();
     void deviceBattery().then((battery) => {
       this.battery = battery;
@@ -485,6 +527,58 @@ export class Engine {
   onMenu(listener: () => void): () => void {
     this.menuListeners.add(listener);
     return () => this.menuListeners.delete(listener);
+  }
+
+  onClipboard(listener: () => void): () => void {
+    this.clipboardListeners.add(listener);
+    return () => this.clipboardListeners.delete(listener);
+  }
+
+  /** Session-level shared clipboard link while streaming; `null` outside a live stream. */
+  clipboardLink(): ClipboardLink | null {
+    if (this.state.kind !== "streaming") return null;
+    const mod = this.mod;
+    const supported = ((mod._pf_session_host_caps?.() ?? 0) & HOST_CAP_CLIPBOARD) !== 0;
+    return {
+      supported,
+      setEnabled: (on) => mod._pf_clip_control?.(on ? 1 : 0, 0),
+      offer: (seq, mimes) => {
+        const joined = mimes.join("\n");
+        if (!joined) {
+          mod._pf_clip_offer?.(seq >>> 0, 0, 0);
+          return;
+        }
+        const bytes = new TextEncoder().encode(joined);
+        const p = mod._malloc(bytes.length);
+        try {
+          mod.HEAPU8.set(bytes, p);
+          mod._pf_clip_offer?.(seq >>> 0, p, bytes.length);
+        } finally {
+          mod._free(p);
+        }
+      },
+      fetch: async (seq, mime, maxBytes) => {
+        const carrier = mod.__pfCarrier;
+        if (!carrier?.openBi) return { ok: false, status: CLIP_FETCH_UNAVAILABLE };
+        try {
+          const stream = await carrier.openBi();
+          return await runClipFetch(stream, seq, mime, maxBytes);
+        } catch {
+          return { ok: false, status: CLIP_FETCH_UNAVAILABLE };
+        }
+      },
+      onState: (fn) => {
+        this.clipStateListeners.add(fn);
+        return () => this.clipStateListeners.delete(fn);
+      },
+      onOffer: (fn) => {
+        this.clipOfferListeners.add(fn);
+        return () => this.clipOfferListeners.delete(fn);
+      },
+      setFetchHandler: (fn) => {
+        this.clipFetchHandler = fn;
+      },
+    };
   }
 
   private set(state: EngineState): void {
@@ -1044,6 +1138,9 @@ export class Engine {
         return this.configure({ pointer: this.tunable.pointer === "capture" ? "absolute" : "capture" });
       case "mic":
         return this.toggleMic();
+      case "clipboard":
+        for (const l of this.clipboardListeners) l();
+        return;
       case "fullscreen":
         return this.fullscreen();
       case "end_stream":

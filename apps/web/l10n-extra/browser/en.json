@@ -1,0 +1,20 @@
+{
+  "browser_clipboard_title": "Clipboard",
+  "browser_clipboard_hint": "Sync text between this browser and the host, or paste and copy it here.",
+  "browser_clipboard_sync": "Sync clipboard automatically",
+  "browser_clipboard_open": "Open clipboard…",
+  "browser_clipboard_disabled": "Off on host",
+  "browser_clipboard_denied": "Not allowed",
+  "browser_clipboard_placeholder": "Paste text here to send to the host, or read what you copied there.",
+  "browser_clipboard_send": "Send to host",
+  "browser_clipboard_pull": "Read from host",
+  "browser_clipboard_copy": "Copy to browser",
+  "browser_clipboard_sent": "Sent to host clipboard.",
+  "browser_clipboard_copied": "Copied from host.",
+  "browser_clipboard_ready": "Text copied on the host is ready.",
+  "browser_clipboard_empty": "The host clipboard has no text right now.",
+  "browser_clipboard_too_large": "Text is too large to send (256 KB max).",
+  "browser_clipboard_pull_too_large": "Host clipboard text is too large.",
+  "browser_clipboard_pull_failed": "Couldn't read the host clipboard.",
+  "browser_clipboard_write_failed": "Couldn't write to this browser's clipboard — open the clipboard dialog to copy it"
+}
