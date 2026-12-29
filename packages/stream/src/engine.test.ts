@@ -7,6 +7,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { sharedVectors } from "./checkout.testing.ts";
 import { english, useEnglish } from "./words.testing.ts";
 
 useEnglish();
@@ -980,13 +981,15 @@ test("a late refusal on the control stream settles before dial-budget expiry", a
   assert.equal(engine.current.kind, "pair-refused");
 });
 
-test("a stream another device took over ends in the host's sentence, with no redial", () => {
+test("a stream another device took over ends in the catalogue's sentence, with no redial", () => {
+  const { cases } = sharedVectors("host-text-vectors.json") as { cases: { id: string; params: Record<string, string>; english: string; sentence: string }[] };
+  const row = cases.find((c) => c.id === "close_taken_over_by")!;
   const { engine, mod } = streaming();
   const before = dialled.length;
-  // This pin has no `close_taken_over_by`, so the page shows the sentence the host sent with it.
-  refuse(mod, 0x77, "Living room TV took over this profile.", "close_taken_over_by", { device: "Living room TV" });
+  refuse(mod, 0x77, row.english, row.id, row.params);
   close(mod, 0x77);
-  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: "Living room TV took over this profile." });
+  assert.equal(row.sentence, "Living room TV took over this profile.");
+  assert.deepEqual(engine.current, { kind: "error", origin: ORIGIN, message: row.sentence });
   assert.equal(dialled.length, before);
 });
 

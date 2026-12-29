@@ -75,8 +75,6 @@ pub unsafe extern "C" fn pf_pad_kind(ptr: *const u8, len: u32) -> u32 {
 /// Only the test reads it: the dispatch skips a frame by having no arm for it.
 #[cfg(test)]
 const NOT_READ: &[u64] = &[
-    // Sent to a client certificate, and the page has none.
-    reg::MSG_ROLLOVER,
     // The `ServerHello` carries the first; later ones follow features the page does not offer.
     reg::MSG_STREAM_CONFIG,
     // Sent only under `FEATURE_AUDIO_EPOCH`, which the page does not offer.
