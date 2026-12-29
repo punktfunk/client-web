@@ -588,6 +588,7 @@ pub unsafe extern "C" fn pf_session_hello(
             vr: None,
             // The page sends no frame report, so it has no read stamps to rate.
             stamp_error_us: None,
+            take_over: false,
         });
         c.pending = 0;
         c.fps = fps;
