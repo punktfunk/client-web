@@ -473,6 +473,7 @@ fn take_frame(inbox: &mut Vec<u8>) -> Result<Option<(u64, Vec<u8>)>, PunktfunkEr
 /// `launch` is a library id (`OperatorGameEntry::id`) or null: the host resolves it to a command
 /// on the real-display source and streams the desktop otherwise. `name` is this device's name.
 /// `profile` is the id of the profile to play as, or null for the one the host picks.
+/// `take_over` non-zero takes that profile's seat from whoever streams it.
 ///
 /// # Safety
 /// `launch`, `name` and `profile` are each null or point to their length in readable UTF-8
@@ -490,6 +491,7 @@ pub unsafe extern "C" fn pf_session_hello(
     name_len: u32,
     profile: *const u8,
     profile_len: u32,
+    take_over: i32,
 ) -> i32 {
     // SAFETY: the caller guarantees `launch_len` readable bytes at `launch` for this call.
     let launch = unsafe { utf8_arg(launch, launch_len) };
@@ -588,6 +590,7 @@ pub unsafe extern "C" fn pf_session_hello(
             vr: None,
             // The page sends no frame report, so it has no read stamps to rate.
             stamp_error_us: None,
+            take_over: take_over != 0,
         });
         c.pending = 0;
         c.fps = fps;

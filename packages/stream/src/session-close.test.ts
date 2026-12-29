@@ -36,6 +36,7 @@ const END: Record<string, SessionEnd> = {
   lost: { kind: "lost" },
   "access-expired": over("reject_access_expired"),
   "setup-failed": { kind: "over", message: HEARD },
+  "taken-over": { kind: "over", message: HEARD },
   "host-power": over("reject_host_power"),
   "profile-locked": { kind: "locked", host: HOST },
 };

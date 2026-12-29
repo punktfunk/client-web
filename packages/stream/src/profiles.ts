@@ -36,6 +36,18 @@ export interface SeatRow {
   /** The device playing on it while occupied. */
   readonly occupant?: string | null;
   readonly steam_sign_in?: unknown;
+  /** Absent while nobody uses the seat. An old host sends none. */
+  readonly in_use?: InUseRow | null;
+}
+
+/** Who uses a seat now. */
+export interface InUseRow {
+  /** `device` or `desk`. */
+  readonly by?: string | null;
+  /** Seconds since the seat's last input. */
+  readonly last_used_s?: number | null;
+  /** This device may take the seat. The host decides. */
+  readonly may_take?: boolean | null;
 }
 
 /** The pick this browser keeps for a box. It carries the name and the picture's URL, which a
@@ -137,6 +149,7 @@ export function seatGate(p: ProfileRow): SeatGate {
 export function profileNote(p: ProfileRow): string | undefined {
   const seat = p.seat;
   if (!seat) return undefined;
+  if (seat.in_use?.by === "desk") return words.profile_at_desk();
   switch (seat.state) {
     case "occupied":
       return seat.occupant ? words.profile_in_use_by({ device: seat.occupant }) : words.profile_in_use();
@@ -147,6 +160,31 @@ export function profileNote(p: ProfileRow): string | undefined {
     default:
       return seat.steam_sign_in === true ? words.profile_steam_sign_in() : undefined;
   }
+}
+
+const lastUsedLine = (s: number): string => {
+  if (s < 60) return words.profile_last_used_just_now();
+  if (s < 3600) return words.profile_last_used_minutes({ minutes: Math.floor(s / 60) });
+  if (s < 86_400) return words.profile_last_used_hours({ hours: Math.floor(s / 3600) });
+  return words.profile_last_used_days({ days: Math.floor(s / 86_400) });
+};
+
+/** What a seat's `in_use` adds: the card's last-used line, and `ask`, the body of the question
+ *  "Play on this device instead?", set only when a dial may take the seat. */
+export function seatUse(p: ProfileRow): { lastUsed?: string; ask?: string } {
+  const seat = p.seat;
+  const use = seat?.in_use;
+  if (!use) return {};
+  const lastUsed = typeof use.last_used_s === "number" ? lastUsedLine(use.last_used_s) : undefined;
+  const profile = p.display_name;
+  let ask: string | undefined;
+  if (use.may_take === true && use.by === "desk") ask = words.profile_take_desk_body({ profile });
+  if (use.may_take === true && use.by === "device") {
+    ask = seat.occupant
+      ? words.profile_take_over_body({ device: seat.occupant, profile })
+      : words.profile_take_over_body_unnamed({ profile });
+  }
+  return { ...(lastUsed ? { lastUsed } : {}), ...(ask ? { ask } : {}) };
 }
 
 /** Initials for a profile without a picture: the first letters of its first two words. */

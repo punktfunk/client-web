@@ -3,7 +3,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initials, pickOf, pickerDecision, profileNote, seatGate, type ProfileRow } from "./profiles.ts";
+import { api } from "@punktfunk/host/core";
+import { Schema } from "effect";
+import { initials, pickOf, pickerDecision, profileNote, seatGate, seatUse, type ProfileRow } from "./profiles.ts";
 import { useEnglish } from "./words.testing.ts";
 
 useEnglish();
@@ -93,4 +95,54 @@ test("a card says what its seat is doing", () => {
   assert.equal(profileNote(row("x", "X", { seat: { state: "starting" } })), "Getting ready…");
   assert.equal(profileNote(row("x", "X", { seat: { state: "ready", steam_sign_in: true } })), "Sign in to Steam on the first stream");
   assert.equal(initials("mia van  der berg"), "MV");
+});
+
+// The five example profiles every client's takeover rule is held to.
+const taking = (id: string, name: string, state: string, by: string, last: number | null, may: boolean, occupant?: string) =>
+  row(id, name, { seat: { state, ...(occupant ? { occupant } : {}), in_use: { by, last_used_s: last, may_take: may } } });
+const MOVES = "The game keeps running and moves to this device.";
+
+test("the question, the card's last-used line and its state, on the five profiles", () => {
+  const cases: [ProfileRow, string | undefined, object][] = [
+    [
+      taking("kid", "Kid", "occupied", "device", 720, true, "iPad"),
+      "In use by iPad",
+      { lastUsed: "Last used 12 min ago", ask: `iPad is playing as Kid. ${MOVES}` },
+    ],
+    [taking("kid", "Kid", "occupied", "device", null, true), "In use", { ask: `Another device is playing as Kid. ${MOVES}` }],
+    [taking("kid", "Kid", "occupied", "device", 30, false, "iPad"), "In use by iPad", { lastUsed: "Last used just now" }],
+    [
+      taking("ben", "Ben", "ready", "desk", null, true),
+      "Open at the host",
+      { ask: "Ben's desktop is open at the host. Its monitors turn off while you play." },
+    ],
+    [taking("ben", "Ben", "ready", "desk", null, false), "Open at the host", {}],
+  ];
+  for (const [p, note, use] of cases) {
+    assert.equal(profileNote(p), note);
+    assert.deepEqual(seatUse(p), use);
+  }
+});
+
+test("no in_use, or a user this page doesn't know, asks nothing", () => {
+  assert.deepEqual(seatUse(MIA), {});
+  assert.deepEqual(seatUse(KID), {});
+  assert.deepEqual(seatUse(taking("x", "X", "occupied", "from-a-newer-host", null, true)), {});
+  assert.deepEqual(seatUse(row("x", "X", { seat: { state: "occupied", in_use: {} } })), {});
+});
+
+test("the last-used line rounds down to minutes, hours and days", () => {
+  const line = (s: number) => seatUse(taking("x", "X", "occupied", "device", s, false)).lastUsed;
+  assert.equal(line(59), "Last used just now");
+  assert.equal(line(60), "Last used 1 min ago");
+  assert.equal(line(3599), "Last used 59 min ago");
+  assert.equal(line(3600), "Last used 1 h ago");
+  assert.equal(line(86_399), "Last used 23 h ago");
+  assert.equal(line(172_800), "Last used 2 d ago");
+});
+
+test("the pinned SDK's decoder keeps in_use, which it does not name yet", () => {
+  const sent = { kind: "desktop", state: "occupied", port: 9778, in_use: { by: "device", last_used_s: 1, may_take: true } };
+  const seat = Schema.decodeUnknownSync(api.SeatPublic)(sent) as Record<string, unknown>;
+  assert.deepEqual(seat["in_use"], sent.in_use);
 });

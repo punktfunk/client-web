@@ -93,6 +93,7 @@ export interface PunktfunkModule {
     nameLen: number,
     profilePtr: number,
     profileLen: number,
+    takeOver: number,
   ): number;
   /** This page asks for a profile's PIN or password, so `Hello` offers the unlock. */
   _pf_session_prompts?(on: number): void;

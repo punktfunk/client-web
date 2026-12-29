@@ -294,6 +294,9 @@ export interface StreamOptions {
   /** What opens that profile, as the prompt took it (`unlock.ts`): sent once, behind this
    *  dial's `Hello`, and not kept. Unset sends what the console's own prompt typed, if any. */
   unlock?: { secret: string; stay?: boolean };
+  /** The player said yes to taking the profile's seat over. It lasts until the stream is live:
+   *  a redial of a lost stream never carries it. */
+  takeOver?: boolean;
 }
 
 export class Engine {
@@ -920,6 +923,7 @@ export class Engine {
         nl,
         profile ? pr : 0,
         profile ? prl : 0,
+        opts.takeOver ? 1 : 0,
       ),
     );
   }
@@ -1659,6 +1663,8 @@ export class Engine {
     this.dialBy = 0;
     // A minute from the first live frame fills the redial budget again; later calls keep that time.
     this.redial.streamed(performance.now());
+    // The connect the player confirmed is over.
+    delete this.streamed?.takeOver;
     // A session went live on a plane the pending keys proved: from here on only they vouch.
     if (this.laterKeys && pf.hosts.pin(origin)?.next) {
       pf.hosts.remember(origin, { keys: this.laterKeys, next: undefined });

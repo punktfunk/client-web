@@ -45,6 +45,7 @@ function back(screen: Screen, actions: Actions): boolean {
     case "error":
     case "accept":
     case "profiles":
+    case "takeover":
     case "seat":
       actions.back();
       return true;

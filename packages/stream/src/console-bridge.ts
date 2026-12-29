@@ -106,6 +106,8 @@ export type ConsoleAction =
         preset: string | null;
         /** The profile to play as, which the console's own gate picked; `null` names none. */
         profile?: string | null;
+        /** The console asked "Play on this device instead?" and its player said yes. */
+        take_over?: boolean;
       };
     }
   | { CopyText: string }

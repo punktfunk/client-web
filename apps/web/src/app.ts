@@ -45,6 +45,7 @@ import {
   type ScreenTargets,
   SEAT_POLL_MS,
   seatGate,
+  seatUse,
   serverFetch,
   type Settings,
   settings,
@@ -238,14 +239,19 @@ class App {
         const s = engine.current;
         // After a dropped stream, try again means that stream: the same title, not the library.
         // Otherwise a stream a card asked for is still what the retry is for.
-        if (this.dropped) this.resumeOnReady = this.dropped;
+        if (this.dropped) {
+          // Another connect: it takes nobody's seat unasked.
+          delete this.dropped.takeOver;
+          this.resumeOnReady = this.dropped;
+        }
         this.dropped = null;
         if ("origin" in s && s.origin) this.reconnect(s.origin);
       },
       // Leaving the profile gate goes back to the host, not away from it.
       back: () => (this.gate ? this.cancelGate() : engine.disconnect()),
-      play: (entry, profile) => this.play(entry, undefined, profile),
+      play: (entry, profile, takeOver) => this.play(entry, undefined, profile, takeOver),
       pickProfile: (id) => this.pickProfile(id),
+      takeOver: () => this.takeOver(),
       unlock: (secret, stay) => this.unlock(secret, stay),
       setHidden: (entry, hidden, as) => this.setHidden(entry, hidden, as),
       openHidden: (on) => void this.openHidden(on),
@@ -334,7 +340,10 @@ class App {
     if (this.web && s.kind === "ready" && this.screens.get(s.origin)?.host !== s.host) void this.readScreens(s.origin, s.host);
     // The gate waits on its host's `ready`; anything else ends the wait, and a connect that
     // ended short of it drops the Switch profile it was for.
-    if (this.gate && (s.kind !== "ready" || s.origin !== this.gate.origin)) this.gate = null;
+    if (this.gate && (s.kind !== "ready" || s.origin !== this.gate.origin)) {
+      this.gate = null;
+      this.tools = null;
+    }
     if (s.kind === "idle" || s.kind === "error" || s.kind === "unreachable") this.switchOnReady = null;
     if (this.watch && (s.kind !== "ready" || s.origin !== this.watch.origin)) this.pauseWatch();
     if (s.kind !== "streaming") {
@@ -343,6 +352,8 @@ class App {
     }
     // The exit hint: armed on the edge into a stream, dropped by its timer or the stream's end.
     const streaming = s.kind === "streaming";
+    // The connect the player confirmed is over: an unlock prompt after it asks for no takeover.
+    if (streaming) delete this.lastPlay?.takeOver;
     if (streaming && was !== "streaming" && this.prefs.exitHint) {
       this.hintSince = Date.now();
       clearTimeout(this.hintTimer);
@@ -428,7 +439,10 @@ class App {
       case "forgotten":
         return this.show({ kind: "pair", origin: s.origin, mode: "again", ...this.pinOnly(s.origin) });
       case "ready": {
-        if (this.gate) return this.show(this.gate.screen);
+        if (this.gate) {
+          const { screen } = this.gate;
+          return this.show(screen.kind === "profiles" && this.tools ? { ...screen, tools: this.tools } : screen);
+        }
         if (this.switchOnReady === s.origin) {
           this.switchOnReady = null;
           queueMicrotask(() => void this.askProfile(s.origin, s.host, null));
@@ -447,7 +461,7 @@ class App {
           // Not from inside this listener: starting the stream sets the engine's state again. The
           // connecting screen stays up until it does.
           this.resumeOnReady = null;
-          queueMicrotask(() => this.start(resume.entry, resume.profile));
+          queueMicrotask(() => this.start(resume.entry, resume.profile, resume.takeOver));
           return;
         }
         this.windowed();
@@ -1102,13 +1116,19 @@ class App {
     return s.kind === "ready" && s.origin === this.currentShelf() ? s.host : null;
   }
 
+  /** The host the sheet acts on: the profile picker's, else the connected shelf's. */
+  private toolsHost(): Host | null {
+    if (this.gate) return this.gate.screen.kind === "profiles" ? this.gate.host : null;
+    return this.shelfHost();
+  }
+
   /** Open the sheet and ask the host what this device may do to it. With no host connected
    *  there is nothing to ask, so the sheet stays shut. */
   private async openTools(on: boolean): Promise<void> {
-    const host = this.shelfHost();
+    const host = this.toolsHost();
     if (on && !host) return;
     this.tools = on ? { actions: [], busy: true } : null;
-    this.redrawLibrary();
+    this.redrawTools();
     if (!on || !host) return;
     try {
       // `display.next` moves a live stream to another monitor: nothing to offer from the library.
@@ -1131,7 +1151,7 @@ class App {
   }
 
   private async hostAction(id: string): Promise<void> {
-    const host = this.shelfHost();
+    const host = this.toolsHost();
     if (!host || !this.tools) return;
     this.setTools({ busy: true });
     try {
@@ -1143,7 +1163,7 @@ class App {
   }
 
   private async sendLog(): Promise<void> {
-    const host = this.shelfHost();
+    const host = this.toolsHost();
     if (!host || !this.tools) return;
     this.setTools({ busy: true });
     try {
@@ -1157,7 +1177,12 @@ class App {
   private setTools(patch: Partial<HostTools>): void {
     if (!this.tools) return;
     this.tools = { ...this.tools, ...patch };
-    this.redrawLibrary();
+    this.redrawTools();
+  }
+
+  private redrawTools(): void {
+    if (this.gate) this.render(this.engine.current);
+    else this.redrawLibrary();
   }
 
   /** End the title this device launched: the stream's own over a live picture, else the shelf's
@@ -1287,7 +1312,7 @@ class App {
   /** Stream `entry`, or the desktop, from `origin` — the open shelf unless named. A host that is
    *  not the one connected is reached first, and the stream starts once it is ready. Called from
    *  a click, which is the one moment the browser allows fullscreen. */
-  private play(entry?: LibraryEntry, origin = this.currentShelf(), profile?: string): void {
+  private play(entry?: LibraryEntry, origin = this.currentShelf(), profile?: string, takeOver?: boolean): void {
     if (!origin) return;
     if (this.web && this.prefs.fullscreen && !document.fullscreenElement) {
       this.fullscreened = true;
@@ -1295,9 +1320,9 @@ class App {
     }
     const s = this.engine.current;
     // `profile-locked`: the console's own prompt dials again from where the host left it.
-    if ((s.kind === "ready" || s.kind === "profile-locked") && s.origin === origin) return this.start(entry, profile);
+    if ((s.kind === "ready" || s.kind === "profile-locked") && s.origin === origin) return this.start(entry, profile, takeOver);
     this.quiet = false;
-    this.resumeOnReady = { ...(entry ? { entry } : {}), ...(profile !== undefined ? { profile } : {}) };
+    this.resumeOnReady = { ...(entry ? { entry } : {}), ...(profile !== undefined ? { profile } : {}), ...(takeOver ? { takeOver } : {}) };
     void this.engine.connect(this.targetOf(origin));
   }
 
@@ -1332,23 +1357,25 @@ class App {
   }
 
   /** Start a stream on the host that is ready. The web shell passes the profile gate first; the
-   *  console runs its own and hands the pick in as `profile`, empty for none. */
-  private start(entry?: LibraryEntry, profile?: string): void {
+   *  console runs its own and hands the pick in as `profile`, empty for none, with `takeOver`
+   *  once its player said yes to taking the seat. */
+  private start(entry?: LibraryEntry, profile?: string, takeOver?: boolean): void {
     const s = this.engine.current;
-    if (!this.web || s.kind !== "ready") return this.dial(entry, profile || undefined);
+    if (!this.web || s.kind !== "ready") return this.dial(entry, profile || undefined, undefined, takeOver);
     void this.askProfile(s.origin, s.host, entry ? { entry } : {});
   }
 
   /** `unlock` is what the prompt took, for this dial alone: `lastPlay` never holds it. */
-  private dial(entry?: LibraryEntry, profile?: string, unlock?: { secret: string; stay: boolean }): void {
+  private dial(entry?: LibraryEntry, profile?: string, unlock?: { secret: string; stay: boolean }, takeOver?: boolean): void {
     this.gate = null;
     this.endNotice = undefined;
-    this.lastPlay = { ...(entry ? { entry } : {}), ...(profile ? { profile } : {}) };
+    this.lastPlay = { ...(entry ? { entry } : {}), ...(profile ? { profile } : {}), ...(takeOver ? { takeOver } : {}) };
     this.engine.startStream({
       ...this.streamOptions(),
       ...(entry ? { launch: entry } : {}),
       ...(profile ? { profile } : {}),
       ...(unlock ? { unlock } : {}),
+      ...(takeOver ? { takeOver } : {}),
     });
   }
 
@@ -1365,6 +1392,7 @@ class App {
   private async askProfile(origin: string, host: Host, play: { entry?: LibraryEntry } | null): Promise<void> {
     const gate: Gate = { origin, host, play, rows: [], screen: { kind: "connecting", origin, phase: play ? "starting" : "connecting" } };
     this.gate = gate;
+    this.tools = null;
     this.render(this.engine.current);
     const saved = hosts.all()[origin]?.profile ?? null;
     let listed: ReadonlyArray<ListedProfile> | null | undefined;
@@ -1413,10 +1441,24 @@ class App {
     void this.settleSeat(gate, id);
   }
 
+  /** The yes to the question: the same pick goes on, and its dials take the seat over. */
+  private takeOver(): void {
+    const gate = this.gate;
+    if (gate?.screen.kind !== "takeover") return;
+    gate.takeOver = true;
+    void this.settleSeat(gate, gate.asked);
+  }
+
   /** Dial as `id` once its seat can take the stream: now for a profile without a seat or one
    *  that is up, after a wake and a wait for one that is stopped, never for one that can't. */
   private async settleSeat(gate: Gate, id: string | undefined): Promise<void> {
     const row = id ? gate.rows.find((p) => p.id === id) : undefined;
+    // Asked before anything is woken or dialed (`profiles.ts`).
+    const ask = row && !gate.takeOver ? seatUse(row).ask : undefined;
+    if (ask) {
+      gate.asked = row!.id;
+      return this.gateShow(gate, { kind: "takeover", origin: gate.origin, body: ask });
+    }
     let next = row ? seatGate(row) : ({ kind: "dial" } as const);
     if (!row || next.kind === "dial") return this.dialOrPrompt(gate, row, id);
     const name = row.display_name;
@@ -1464,7 +1506,7 @@ class App {
    *  dials as it stands, and the host answers for it. */
   private dialOrPrompt(gate: Gate, row: ListedProfile | undefined, id: string | undefined): void {
     const form = row ? unlockForm(unlockNeed(row["unlock"])) : null;
-    if (!row || !form) return this.dial(gate.play?.entry, id);
+    if (!row || !form) return this.dial(gate.play?.entry, id, undefined, gate.takeOver);
     gate.unlock = row.id;
     this.gateShow(gate, { kind: "unlock", origin: gate.origin, host: this.nameOf(gate.origin), name: row.display_name, form });
   }
@@ -1472,7 +1514,7 @@ class App {
   /** The prompt's answer: the dial it stood in front of, with what was typed. */
   private unlock(secret: string, stay: boolean): void {
     const gate = this.gate;
-    if (gate?.unlock) this.dial(gate.play?.entry, gate.unlock, { secret, stay });
+    if (gate?.unlock) this.dial(gate.play?.entry, gate.unlock, { secret, stay }, gate.takeOver);
   }
 
   /**
@@ -1495,6 +1537,7 @@ class App {
       origin,
       host,
       play: dial?.entry ? { entry: dial.entry } : {},
+      ...(dial?.takeOver ? { takeOver: true } : {}),
       rows: rows ?? [],
       screen: { kind: "error", head: m.dial_stream_start_failed(), text: sentence(said ?? m.reject_profile_locked()) },
     };
@@ -1520,6 +1563,7 @@ class App {
 
   private cancelGate(): void {
     this.gate = null;
+    this.tools = null;
     this.render(this.engine.current);
   }
 
@@ -1550,6 +1594,8 @@ const live = (kind: EngineState["kind"]): boolean => kind === "streaming" || kin
 interface Play {
   entry?: LibraryEntry;
   profile?: string;
+  /** The player confirmed a takeover, and the stream has not been live since. */
+  takeOver?: boolean;
 }
 
 /** How long the profile list may take before a stream dials with the saved pick instead. */
@@ -1565,6 +1611,9 @@ interface Gate {
   screen: Screen;
   /** The profile the unlock prompt on `screen` opens. */
   unlock?: string;
+  /** The profile the takeover question on `screen` asks about. */
+  asked?: string;
+  takeOver?: boolean;
 }
 
 /** `p`, or a rejection once `ms` have passed. */
@@ -1579,6 +1628,7 @@ function within<T>(p: Promise<T>, ms: number): Promise<T> {
  *  falls back to the brand's. */
 function cardOf(p: ListedProfile, pictures: ReadonlyMap<string, string>): ProfileCard {
   const note = profileNote(p);
+  const { lastUsed } = seatUse(p);
   const picture = p.avatar ? pictures.get(p.avatar) : undefined;
   return {
     id: p.id,
@@ -1587,6 +1637,7 @@ function cardOf(p: ListedProfile, pictures: ReadonlyMap<string, string>): Profil
     ...(picture ? { picture } : {}),
     ...(p.accent && /^#[0-9a-f]{6}$/i.test(p.accent) ? { accent: p.accent } : {}),
     ...(note ? { note } : {}),
+    ...(lastUsed ? { lastUsed } : {}),
   };
 }
 
