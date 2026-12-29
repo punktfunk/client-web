@@ -172,7 +172,7 @@ export class ConsoleUi implements Ui {
    *  carry these, or the console drops them. */
   private pairReq: ConsoleReq = NO_REQ;
   private libraryReq: ConsoleReq = NO_REQ;
-  private pendingPlay: { origin: string; id: string | null; title: string; profile: string } | null = null;
+  private pendingPlay: { origin: string; id: string | null; title: string; profile: string; takeOver?: boolean } | null = null;
   /** The rows of the hidden list the console last asked for: a title it shows again goes back
    *  on the shelf whole. */
   private hiddenRows = new Map<string, LibraryEntry>();
@@ -815,7 +815,7 @@ export class ConsoleUi implements Ui {
     const play = this.pendingPlay;
     if (play && play.origin === origin) {
       this.pendingPlay = null;
-      this.actions?.play(play.id ? ({ id: play.id, title: play.title } as LibraryEntry) : undefined, play.profile);
+      this.actions?.play(play.id ? ({ id: play.id, title: play.title } as LibraryEntry) : undefined, play.profile, play.takeOver);
       return;
     }
     const sig = `${s.entries.length}:${s.running ?? ""}:${s.error ?? ""}:${s.busy ? 1 : 0}`;
@@ -990,12 +990,13 @@ export class ConsoleUi implements Ui {
     this.dialled = true;
     const now = this.engine.current;
     const profile = l.profile ?? "";
+    const takeOver = l.take_over === true;
     // `profile-locked`: this launch is the prompt's, and dials from where the host left it.
     if ((now.kind === "ready" || now.kind === "profile-locked") && now.origin === origin) {
-      this.actions?.play(l.launch ? ({ id: l.launch, title: l.title } as LibraryEntry) : undefined, profile);
+      this.actions?.play(l.launch ? ({ id: l.launch, title: l.title } as LibraryEntry) : undefined, profile, takeOver);
       return;
     }
-    this.pendingPlay = { origin, id: l.launch, title: l.title, profile };
+    this.pendingPlay = { origin, id: l.launch, title: l.title, profile, takeOver };
     this.actions?.connect(origin);
   }
 

@@ -227,8 +227,9 @@ export interface Actions {
   back(): void;
   /** Stream a title from the open shelf, or its host's desktop. Connects first when the shelf's
    *  host is not connected. `profile` is a pick the console already made; without it the box's
-   *  profiles are asked first. */
-  play(entry?: LibraryEntry, profile?: string): void;
+   *  profiles are asked first. `takeOver` is the console's yes to "Play on this device
+   *  instead?". */
+  play(entry?: LibraryEntry, profile?: string, takeOver?: boolean): void;
   /** The picker's answer: play as profile `id`. */
   pickProfile(id: string): void;
   /** The yes to "Play on this device instead?". `back` is the no. */

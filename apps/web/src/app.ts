@@ -239,13 +239,17 @@ class App {
         const s = engine.current;
         // After a dropped stream, try again means that stream: the same title, not the library.
         // Otherwise a stream a card asked for is still what the retry is for.
-        if (this.dropped) this.resumeOnReady = this.dropped;
+        if (this.dropped) {
+          // Another connect: it takes nobody's seat unasked.
+          delete this.dropped.takeOver;
+          this.resumeOnReady = this.dropped;
+        }
         this.dropped = null;
         if ("origin" in s && s.origin) this.reconnect(s.origin);
       },
       // Leaving the profile gate goes back to the host, not away from it.
       back: () => (this.gate ? this.cancelGate() : engine.disconnect()),
-      play: (entry, profile) => this.play(entry, undefined, profile),
+      play: (entry, profile, takeOver) => this.play(entry, undefined, profile, takeOver),
       pickProfile: (id) => this.pickProfile(id),
       takeOver: () => this.takeOver(),
       unlock: (secret, stay) => this.unlock(secret, stay),
@@ -457,7 +461,7 @@ class App {
           // Not from inside this listener: starting the stream sets the engine's state again. The
           // connecting screen stays up until it does.
           this.resumeOnReady = null;
-          queueMicrotask(() => this.start(resume.entry, resume.profile));
+          queueMicrotask(() => this.start(resume.entry, resume.profile, resume.takeOver));
           return;
         }
         this.windowed();
@@ -1308,7 +1312,7 @@ class App {
   /** Stream `entry`, or the desktop, from `origin` — the open shelf unless named. A host that is
    *  not the one connected is reached first, and the stream starts once it is ready. Called from
    *  a click, which is the one moment the browser allows fullscreen. */
-  private play(entry?: LibraryEntry, origin = this.currentShelf(), profile?: string): void {
+  private play(entry?: LibraryEntry, origin = this.currentShelf(), profile?: string, takeOver?: boolean): void {
     if (!origin) return;
     if (this.web && this.prefs.fullscreen && !document.fullscreenElement) {
       this.fullscreened = true;
@@ -1316,9 +1320,9 @@ class App {
     }
     const s = this.engine.current;
     // `profile-locked`: the console's own prompt dials again from where the host left it.
-    if ((s.kind === "ready" || s.kind === "profile-locked") && s.origin === origin) return this.start(entry, profile);
+    if ((s.kind === "ready" || s.kind === "profile-locked") && s.origin === origin) return this.start(entry, profile, takeOver);
     this.quiet = false;
-    this.resumeOnReady = { ...(entry ? { entry } : {}), ...(profile !== undefined ? { profile } : {}) };
+    this.resumeOnReady = { ...(entry ? { entry } : {}), ...(profile !== undefined ? { profile } : {}), ...(takeOver ? { takeOver } : {}) };
     void this.engine.connect(this.targetOf(origin));
   }
 
@@ -1353,10 +1357,11 @@ class App {
   }
 
   /** Start a stream on the host that is ready. The web shell passes the profile gate first; the
-   *  console runs its own and hands the pick in as `profile`, empty for none. */
-  private start(entry?: LibraryEntry, profile?: string): void {
+   *  console runs its own and hands the pick in as `profile`, empty for none, with `takeOver`
+   *  once its player said yes to taking the seat. */
+  private start(entry?: LibraryEntry, profile?: string, takeOver?: boolean): void {
     const s = this.engine.current;
-    if (!this.web || s.kind !== "ready") return this.dial(entry, profile || undefined);
+    if (!this.web || s.kind !== "ready") return this.dial(entry, profile || undefined, undefined, takeOver);
     void this.askProfile(s.origin, s.host, entry ? { entry } : {});
   }
 
