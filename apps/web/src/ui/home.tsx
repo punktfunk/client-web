@@ -2,7 +2,7 @@
 // punktfunk client; its library, its name and its link are in the card's menu. A new host is
 // added from a sheet, or from the page itself while there is none.
 
-import { type ScreenPick, type ScreenTargets, screenCard, screenNote, screenRows } from "@punktfunk/stream";
+import { clipboardUsable, packaged, type ScreenPick, type ScreenTargets, screenCard, screenNote, screenRows } from "@punktfunk/stream";
 import { cn } from "@unom/ui/lib/utils";
 import { Gamepad2, LibraryBig, Link2, Monitor, MoreHorizontal, Pencil, Play, Plus, Power, Trash2, UserRound } from "lucide-react";
 import { motion } from "motion/react";
@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Menu, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { m } from "../paraglide/messages.js";
 import { Body, PageHead } from "./frame.tsx";
 import { bare, ErrorLine, labelOf, status, tileOf } from "./pieces.tsx";
@@ -225,6 +225,18 @@ function HostTile({ host, actions }: { host: HostCard; actions: Actions }): JSX.
           )}
           {host.screens && <ScreenSection targets={host.screens} onPick={(pick) => actions.setScreen(host.origin, pick)} />}
           <MenuSeparator />
+          {paired && clipboardUsable() && !packaged() && (
+            <MenuCheckboxItem
+              checked={!!host.clipboard}
+              onCheckedChange={(on) => actions.setClipboard(host.origin, on)}
+              className="items-start"
+            >
+              <span className="min-w-0 flex-1">
+                {m.hostcard_share_clipboard()}
+                <span className="block text-xs text-muted-foreground">{m.hosts_clipboard_hint()}</span>
+              </span>
+            </MenuCheckboxItem>
+          )}
           <MenuItem onSelect={() => setEditing(true)}>
             <Pencil />
             {m.common_rename()}

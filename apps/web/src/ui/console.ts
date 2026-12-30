@@ -1109,6 +1109,13 @@ export class ConsoleUi implements Ui {
         this.pushHosts();
         return;
       }
+      case "SetClipboard": {
+        const at = this.originOf(str("key"), "");
+        if (!at) return;
+        hosts.setClipboard(at, body["on"] === true);
+        this.pushHosts();
+        return;
+      }
       case "EndGame":
         if (origin) void this.endGame(origin, str("app_id"), str("title"));
         return;

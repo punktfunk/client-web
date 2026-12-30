@@ -9,6 +9,7 @@
 // picker again is not still swallowing its own keystrokes.
 
 import type { ConsoleFeel } from "./console-bridge.ts";
+import type { PasteSource } from "./clipboard.ts";
 import type { PunktfunkModule } from "./emscripten.ts";
 import { apple, webkitOnApple } from "./platform.ts";
 import { type Action, type Device, Engine, keyName, MODIFIER_VKS, type Out, type Shortcuts } from "./shortcuts.ts";
@@ -169,6 +170,20 @@ export interface InputOptions {
   /** A shortcut fired, on a pad or the keyboard; its keys never reach the host. The remote's
    *  Back fires `ring`. */
   onShortcut?: (action: Action, device: Device) => void;
+  /** A paste shortcut went down. A promise holds it and every key behind it back until this
+   *  device's clipboard reached the host. */
+  onPaste?: (source: PasteSource) => Promise<void> | null;
+}
+
+/** Where the clipboard for `e` comes from, when `e` is a shortcut apps paste on. The browser has
+ *  one of its own per platform and sends a `paste` event for it alone: on a Mac Cmd+V, so Ctrl+V,
+ *  which a Windows or Linux host pastes on, has to read. */
+export function pasteSource(e: KeyboardEvent): PasteSource | undefined {
+  if (e.altKey) return undefined;
+  const v = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === "v" : e.code === "KeyV";
+  const pastes = e.code === "Insert" ? e.shiftKey && !e.ctrlKey && !e.metaKey : v && e.ctrlKey !== e.metaKey;
+  if (!pastes) return undefined;
+  return apple() === e.metaKey ? "event" : "read";
 }
 
 /**
@@ -201,6 +216,8 @@ export class InputPipe {
    *  release lets go of them. */
   private underMeta = new Set<number>();
   private held = 0;
+  /** The keys held back behind a paste shortcut, in order. */
+  private waiting: Array<[kind: number, vk: number]> | null = null;
   /** The Caps Lock state the host was last sent, undefined before the first. Only a Caps Lock
    *  event on the stream path writes it, and a blur leaves it: the host's lock stays as it is. */
   private hostCaps: boolean | undefined;
@@ -316,6 +333,7 @@ export class InputPipe {
    *  session ended those sends go nowhere. */
   detach(): void {
     this.release();
+    this.goOn();
     for (const slot of this.touches.values()) this.mod._pf_input(KIND.TOUCH_UP, slot, 0, 0, 0);
     this.touches.clear();
     for (const f of this.off.splice(0)) f();
@@ -381,10 +399,10 @@ export class InputPipe {
   // --- keyboard --------------------------------------------------------------------------
   private key(e: KeyboardEvent, down: boolean): void {
     // A field elsewhere on the page keeps its keys (the HUD has none, but a consumer's might), and
-    // so does the page's own menu while it has focus.
+    // so does the page's own menu while it has focus. The field a paste borrows the focus for does not.
     const t = e.target as HTMLElement | null;
     const local =
-      !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || !!t.closest?.("[data-pf-keys=local]"));
+      !!t && t.dataset?.pfKeys !== "stream" && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || !!t.closest?.("[data-pf-keys=local]"));
     // The release goes where its press went: `place` can learn better in between.
     const at = down && !e.repeat ? place(e) : (this.downAt.get(e.code) ?? e.code);
     if (down) this.downAt.set(e.code, at);
@@ -401,8 +419,15 @@ export class InputPipe {
       return;
     }
     if (vk === undefined) return;
-    // Before the repeat check: a held Tab's own repeat would walk focus off the canvas.
-    e.preventDefault();
+    const source = down && !e.repeat ? pasteSource(e) : undefined;
+    const pasted = source && this.opts.onPaste?.(source);
+    if (pasted) {
+      this.waiting ??= [];
+      void pasted.finally(() => this.goOn());
+    }
+    // Before the repeat check: a held Tab's own repeat would walk focus off the canvas. The
+    // browser's own paste stays, for the event it sends.
+    if (!pasted || source === "read") e.preventDefault();
     // Held keys repeat on the host; the browser's own repeat would double them.
     if (down && e.repeat) return;
     // Apple: the lock's state goes out, not the key's edges. The host toggles on a press, so a
@@ -431,9 +456,22 @@ export class InputPipe {
         const real = this.sides.get(o.forward[0]) ?? o.forward[0];
         this.keys.add(real);
         if (meta && !META.has(real)) this.underMeta.add(real);
-        this.mod._pf_input(KIND.KEY_DOWN, real, 0, 0, 0);
+        this.send(KIND.KEY_DOWN, real);
       }
     }
+  }
+
+  /** One key edge to the host, behind a paste that waits for the clipboard. */
+  private send(kind: number, vk: number): void {
+    if (this.waiting) this.waiting.push([kind, vk]);
+    else this.mod._pf_input(kind, vk, 0, 0, 0);
+  }
+
+  /** The keys held back behind a paste go out. */
+  private goOn(): void {
+    const keys = this.waiting ?? [];
+    this.waiting = null;
+    for (const [kind, vk] of keys) this.send(kind, vk);
   }
 
   /** The VK the host holds for the engine's `id`; a modifier's side is forgotten with it. */
@@ -448,7 +486,7 @@ export class InputPipe {
   private up(vk: number): void {
     if (!this.keys.delete(vk)) return;
     this.underMeta.delete(vk);
-    this.mod._pf_input(KIND.KEY_UP, vk, 0, 0, 0);
+    this.send(KIND.KEY_UP, vk);
     if (!META.has(vk)) return;
     const under = [...this.underMeta];
     this.underMeta.clear();
@@ -465,7 +503,7 @@ export class InputPipe {
    *  that are still down again. */
   private release(): void {
     for (const o of this.kb.flush()) if ("lift" in o) for (const k of o.lift) this.up(this.side(k));
-    for (const vk of this.keys) this.mod._pf_input(KIND.KEY_UP, vk, 0, 0, 0);
+    for (const vk of this.keys) this.send(KIND.KEY_UP, vk);
     this.keys.clear();
     this.underMeta.clear();
     this.sides.clear();

@@ -47,6 +47,9 @@ host's own OpenAPI spec.
   its RED copy, decoded by the browser and played from a short ring on the audio thread.
 - **Input** — keyboard, pointer (absolute, or relative under pointer lock for games), wheel, touch
   and gamepads, encoded by core as the bytes a native client sends.
+- **The clipboard** — per host and off by default. Text, HTML and pictures copied on the host land on
+  this device at once; what this device holds goes to the host with a paste shortcut, never before.
+  Files stay out of it, and so does a session through the page server's bridge.
 - **The library** — the host's grid, and picking a title carries its id in `Hello`, so the host
   opens it rather than streaming the desktop.
 - **Settings that persist** — size, frame rate, bitrate, video plane, audio, input capture, mouse

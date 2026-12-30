@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FeelPlayer, InputPipe, place, playRumble } from "./input.ts";
+import { FeelPlayer, InputPipe, pasteSource, place, playRumble } from "./input.ts";
 import { defaults } from "./shortcuts.ts";
 
 /** A standard-mapping pad with these button indices held. */
@@ -565,4 +565,53 @@ test("a cue plays its first step at once and a new cue drops the steps still to 
     ["dual-rumble", { duration: 40, strongMagnitude: 1, weakMagnitude: 0 }],
   ]);
   assert.doesNotThrow(() => player.play(null, [{ at: 0, ms: 20, low: 1, high: 1 }]));
+});
+
+test("keys typed behind a paste reach the host after it, in order", async () => {
+  const { sent, pipe, key } = keyPipe();
+  const asked: string[] = [];
+  let ready: Promise<void> | null = null;
+  pipe.tune({ onPaste: (source) => (asked.push(source), ready) });
+  const ctrl = { ctrlKey: true, key: "v" };
+  const paste = () => {
+    key("ControlLeft", true, PICTURE, { ctrlKey: true });
+    return key("KeyV", true, PICTURE, ctrl);
+  };
+
+  assert.equal(paste(), true, "nothing to wait for: the page keeps the key");
+  assert.deepEqual(sent, ["0:162", "0:86"]);
+  key("KeyV", false, PICTURE, ctrl);
+  key("ControlLeft", false, PICTURE);
+
+  sent.length = 0;
+  let done = () => {};
+  ready = new Promise((r) => (done = r));
+  assert.equal(paste(), false, "the browser pastes, for the event it sends");
+  key("KeyV", false, PICTURE, ctrl);
+  key("ControlLeft", false, PICTURE);
+  key("Enter", true, PICTURE);
+  assert.deepEqual(sent, ["0:162"]);
+  done();
+  await new Promise((r) => setTimeout(r));
+  assert.deepEqual(sent, ["0:162", "0:86", "1:86", "1:162", "0:13"]);
+  assert.deepEqual(asked, ["event", "event"]);
+});
+
+test("a paste shortcut is the browser's own, or has to read", () => {
+  const press = (code: string, k: string, ...mods: string[]) =>
+    pasteSource({ code, key: k, altKey: false, ctrlKey: false, shiftKey: false, metaKey: false, ...Object.fromEntries(mods.map((m) => [m, true])) } as unknown as KeyboardEvent);
+  withUA(WINDOWS, () => {
+    assert.equal(press("KeyV", "v", "ctrlKey"), "event");
+    assert.equal(press("KeyV", "V", "ctrlKey", "shiftKey"), "event");
+    assert.equal(press("Insert", "Insert", "shiftKey"), "event");
+    assert.equal(press("KeyV", "v", "metaKey"), "read");
+    assert.equal(press("KeyV", "м", "ctrlKey"), "event", "a layout with no v of its own");
+    assert.equal(press("KeyV", "k", "ctrlKey"), undefined, "Dvorak: that key is k");
+    assert.equal(press("KeyV", "v"), undefined);
+    assert.equal(press("KeyV", "v", "ctrlKey", "altKey"), undefined);
+  });
+  withUA(MAC, () => {
+    assert.equal(press("KeyV", "v", "metaKey"), "event");
+    assert.equal(press("KeyV", "v", "ctrlKey"), "read");
+  });
 });

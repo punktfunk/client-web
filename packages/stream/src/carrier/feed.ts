@@ -1,7 +1,7 @@
 // How the bytes a carrier received reach Rust. The one copy: neither carrier can drift from the
 // other in how a datagram lands in the ring or a control chunk crosses into wasm memory.
 
-import type { PunktfunkModule } from "../emscripten.ts";
+import type { PunktfunkModule, Transfer } from "../emscripten.ts";
 
 /** What a carrier hands the wasm side. */
 export interface Feed {
@@ -11,6 +11,8 @@ export interface Feed {
   control(bytes: Uint8Array): void;
   /** One whole stream the host opened: why it is about to close, as one `Refused` frame. */
   uni(bytes: Uint8Array): void;
+  /** A transfer stream the host opened. The engine sets it: no byte of one crosses here. */
+  transfer?(stream: Transfer): void;
   /** The control stream is open. */
   controlReady(): void;
   /** The session closed: the host's code and reason, or `-1` for a transport failure. */

@@ -290,6 +290,10 @@ class App {
         hosts.rename(origin, label);
         this.render(engine.current);
       },
+      setClipboard: (origin, on) => {
+        hosts.setClipboard(origin, on);
+        this.render(engine.current);
+      },
       setScreen: (origin, pick) => void this.setScreen(origin, pick),
       openSettings: (on) => {
         this.settingsOpen = on;

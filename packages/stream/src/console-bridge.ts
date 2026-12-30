@@ -75,6 +75,8 @@ export interface ConsoleHostRow {
   resume?: { id: string; title: string } | null;
   /** The pick saved for this host; the console applies it only while `remember` is set. */
   profile?: ProfilePick | null;
+  /** The clipboard is shared with this host while streaming. */
+  clipboard_sync?: boolean;
   /** `GET /display/targets` as the host sent it: the card's Screen section. `null` hides it. */
   screens?: ScreenTargets | null;
 }

@@ -373,6 +373,8 @@ export interface KnownHost {
   plane?: string;
   /** The profile this browser plays as on a box with profiles. */
   profile?: ProfilePick;
+  /** What is copied on one side pastes on the other. Off until someone turns it on. */
+  clipboard?: boolean;
   /** The later keys the paired identity named, pending until a session on them goes live. */
   next?: HostKeys | undefined;
   /** The later keys, confirmed: from here on only they vouch for this host's plane. */
@@ -461,6 +463,14 @@ export const hosts = {
     const host = (all[origin] ??= {});
     if (pick) host.profile = pick;
     else delete host.profile;
+    save(all);
+  },
+  /** Share the clipboard with `origin` from its next stream on, or stop. */
+  setClipboard(origin: string, on: boolean): void {
+    const all = hosts.all();
+    const host = (all[origin] ??= {});
+    if (on) host.clipboard = true;
+    else delete host.clipboard;
     save(all);
   },
   /** Drop the pairing but keep the host: it is still one this browser knows, just not one it is
