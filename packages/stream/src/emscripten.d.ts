@@ -11,6 +11,12 @@
 //     members are already in scope. Nothing there may be imported, and nothing outside a function
 //     body may be referenced from inside one — see `tsconfig.json`.
 
+/** A two-way stream beside the control stream, for one clipboard format. */
+export interface Transfer {
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<Uint8Array>;
+}
+
 /**
  * How session bytes reach the host: `src/carrier/`. The engine picks one per dial; once closed,
  * a carrier says nothing more — no feed call, and a pending `open` never settles.
@@ -24,6 +30,8 @@ export interface Carrier {
   /** Open the control stream; bytes in arrive through `feed.control`. */
   openControl(): void;
   sendControl(bytes: Uint8Array): void;
+  /** Open a transfer stream. Absent on a carrier that has none: no clipboard crosses it. */
+  openTransfer?(): Promise<Transfer>;
   close(code?: number): void;
   /** Smoothed round trip in µs, 0 when unknown. */
   rttUs(): number;
@@ -71,6 +79,17 @@ export interface PunktfunkModule {
   _pf_uni_recv(ptr: number, len: number): void;
 
   // --- the session -----------------------------------------------------------------------
+  /** Share the clipboard from here on, or stop. Nothing on a host that did not grant it. */
+  _pf_clip_enable?(on: number): void;
+  /** Offer the host this device's copy `seq`, in the formats of `mask` (`rust/clipboard.rs`). */
+  _pf_clip_offer?(seq: number, mask: number): void;
+  /** Write what opens a stream for format `kind` of the host's offer `seq` to `out`; its length. */
+  _pf_clip_ask?(seq: number, kind: number, out: number, cap: number): number;
+  /** Write the answer to the host's ask: `size` bytes follow, or none do when it is negative. */
+  _pf_clip_answer?(size: number, out: number, cap: number): number;
+  /** Read a transfer stream's head into the two numbers at `out`. The bytes it took, 0 while it
+   *  is not whole, -1 for a stream this page does not serve. */
+  _pf_clip_head?(ptr: number, len: number, ask: number, out: number): number;
   _pf_session_codecs?(mask: number, hdr: number, preferred: number): void;
   _pf_session_audio?(channels: number): void;
   _pf_session_audio_layout?(out: number): number;
@@ -227,6 +246,8 @@ export interface PunktfunkModule {
   __pfOnLaunchNotice?: (verdict: string) => void;
   /** Datagrams have landed in the ring: pump the session now rather than at the next frame. */
   __pfOnData?: () => void;
+  /** Something was copied on the host: its number, and the formats of it the page can place. */
+  __pfOnClipOffer?: ((seq: number, mask: number) => void) | undefined;
   /** A host pointer bitmap: straight-alpha RGBA, copied out of wasm memory. */
   __pfOnCursorShape?: (serial: number, w: number, h: number, hotX: number, hotY: number, rgba: Uint8Array) => void;
   /** The negotiated video format, once `Welcome` has been read. */

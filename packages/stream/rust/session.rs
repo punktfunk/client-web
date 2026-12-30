@@ -30,9 +30,9 @@ use punktfunk_core::quic::v2::msg::{
 };
 use punktfunk_core::quic::v2::registry as reg;
 use punktfunk_core::quic::{
-    AccessUpdate, AuthChallenge, BitrateChanged, Codec, CodecPreference, CursorRenderMode,
-    CursorShape, Hello, HostLoad, LaunchOutcome, LinkFacts, PairChallenge, PairResult, PipelineGap,
-    Reconfigure, Reconfigured, Refused, SetBitrate,
+    AccessUpdate, AuthChallenge, BitrateChanged, ClipControl, ClipOffer, Codec, CodecPreference,
+    CursorRenderMode, CursorShape, Hello, HostLoad, LaunchOutcome, LinkFacts, PairChallenge,
+    PairResult, PipelineGap, Reconfigure, Reconfigured, Refused, SetBitrate,
 };
 use punktfunk_core::reanchor::GateVerdict;
 use punktfunk_core::session::{MediaV2, Session};
@@ -314,6 +314,26 @@ pub extern "C" fn pf_cursor_render(client_draws: u32) {
     });
 }
 
+/// Share the clipboard with the host from here on, or stop. Files stay out: a page can't paste
+/// them. A no-op on a host that did not grant the clipboard.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_clip_enable(on: u32) {
+    if is_live() && host_caps() & punktfunk_core::quic::HOST_CAP_CLIPBOARD != 0 {
+        send(&ClipControl {
+            enabled: on != 0,
+            flags: 0,
+        });
+    }
+}
+
+/// Offer the host what this device's clipboard holds, as the page's copy `seq`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_clip_offer(seq: u32, mask: u32) {
+    if is_live() {
+        send(&crate::clipboard::offer_of(seq, mask));
+    }
+}
+
 /// One `CursorState` datagram (0xD0). Only the serial and visibility are kept: the page's own
 /// pointer is already where the user put it.
 pub fn on_cursor_state(datagram: &[u8]) {
@@ -430,6 +450,9 @@ unsafe extern "C" {
     /// The host's verdict on a launch that did not give the player their game, as JSON
     /// (`launch_notice`). UTF-8, borrowed for the call.
     fn pf_launch_notice(json: *const u8, len: u32);
+    /// Something was copied on the host: its number, and the formats of it the page can place
+    /// (`clipboard::mask_of`).
+    fn pf_clip_offered(seq: u32, mask: u32);
     /// A host pointer bitmap: straight-alpha RGBA, `w * h * 4` bytes, borrowed for the call.
     fn pf_cursor_shape(
         serial: u32,
@@ -843,6 +866,12 @@ fn on_frame(c: &mut Client, ty: u64, body: &[u8]) {
             {
                 // SAFETY: the string is borrowed for a call into JavaScript that copies it.
                 unsafe { pf_launch_notice(said.as_ptr(), said.len() as u32) };
+            }
+        }
+        ClipOffer::TYPE => {
+            if let Ok(offer) = ClipOffer::from_body(body) {
+                // SAFETY: plain integers to a JavaScript function that returns before this does.
+                unsafe { pf_clip_offered(offer.seq, crate::clipboard::mask_of(&offer)) };
             }
         }
         // `Pending` repeats while the host decides or a profile's desktop starts; the page

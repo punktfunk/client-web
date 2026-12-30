@@ -34,14 +34,26 @@ export const MenuItem = ({ className, ...props }: ComponentProps<typeof Dropdown
   <DropdownMenu.Item className={cn(ITEM, className)} {...props} />
 );
 
+const Checked = () => (
+  <DropdownMenu.ItemIndicator className="absolute top-2.5 left-2.5 flex">
+    <Check className="text-primary!" />
+  </DropdownMenu.ItemIndicator>
+);
+
 /** One choice of a radio group: the check sits in the gutter, so rows line up checked or not. */
 export const MenuRadioItem = ({ className, children, ...props }: ComponentProps<typeof DropdownMenu.RadioItem>) => (
   <DropdownMenu.RadioItem className={cn(ITEM, "relative pl-8", className)} {...props}>
-    <DropdownMenu.ItemIndicator className="absolute top-2.5 left-2.5 flex">
-      <Check className="text-primary!" />
-    </DropdownMenu.ItemIndicator>
+    <Checked />
     {children}
   </DropdownMenu.RadioItem>
+);
+
+/** A switch in a menu: its check in the same gutter. */
+export const MenuCheckboxItem = ({ className, children, ...props }: ComponentProps<typeof DropdownMenu.CheckboxItem>) => (
+  <DropdownMenu.CheckboxItem className={cn(ITEM, "relative pl-8", className)} {...props}>
+    <Checked />
+    {children}
+  </DropdownMenu.CheckboxItem>
 );
 
 /** A group's heading: not focusable, not a choice. */

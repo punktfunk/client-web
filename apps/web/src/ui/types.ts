@@ -263,6 +263,8 @@ export interface Actions {
   wake(origin: string): Promise<boolean>;
   /** Name a host something this browser will remember. An empty label drops the name. */
   rename(origin: string, label: string): void;
+  /** Share the clipboard with a host from its next stream on, or stop. */
+  setClipboard(origin: string, on: boolean): void;
   /** Write a Screen row's pick on the host. A refusal is said; the card reads its rows again. */
   setScreen(origin: string, pick: ScreenPick): void;
   /** Leave the stream for the page it started from. `quit` ends the title too; without it the

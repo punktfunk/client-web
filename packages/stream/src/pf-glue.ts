@@ -311,6 +311,10 @@ mergeInto(LibraryManager.library, {
     if (Module.__pfOnLaunchNotice) Module.__pfOnLaunchNotice(UTF8ToString(ptr, len));
   },
 
+  pf_clip_offered: function (seq: number, mask: number): void {
+    if (Module.__pfOnClipOffer) Module.__pfOnClipOffer(seq >>> 0, mask);
+  },
+
   // `slice`: the bitmap is cached past this call, and Rust frees it on return.
   pf_cursor_shape: function (serial: number, w: number, h: number, hx: number, hy: number, ptr: number, len: number): void {
     if (Module.__pfOnCursorShape) Module.__pfOnCursorShape(serial >>> 0, w, h, hx, hy, HEAPU8.slice(ptr, ptr + len));

@@ -1,7 +1,7 @@
 // The plane over WebTransport, pinned to the plane certificate's hash. Each browser engine's
 // quirk in the session is handled, and written down, here.
 
-import type { Carrier } from "../emscripten.ts";
+import type { Carrier, Transfer } from "../emscripten.ts";
 import { hexBytes } from "../tunnel.ts";
 import type { Feed } from "./feed.ts";
 
@@ -69,6 +69,9 @@ export class WtCarrier implements Carrier {
           readUnis(wt.incomingUnidirectionalStreams, (bytes) => {
             if (live()) this.feed.uni(bytes);
           });
+          void each(wt.incomingBidirectionalStreams, (s) => {
+            if (live()) this.feed.transfer?.(s);
+          });
           void each(datagrams.readable, (d) => {
             if (live()) this.feed.datagram(d);
           });
@@ -114,6 +117,10 @@ export class WtCarrier implements Carrier {
 
   sendControl(bytes: Uint8Array): void {
     this.ctl?.write(bytes).catch(() => {});
+  }
+
+  openTransfer(): Promise<Transfer> {
+    return this.wt?.createBidirectionalStream() ?? Promise.reject(new Error("no session"));
   }
 
   close(code?: number): void {

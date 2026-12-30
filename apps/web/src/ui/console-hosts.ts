@@ -33,6 +33,7 @@ export function hostRow(h: HostCard, fp: string | undefined, screens: ScreenTarg
     pin: null,
     bound_preset: null,
     profile: h.profile ?? null,
+    clipboard_sync: !!h.clipboard,
     screens,
     resume: h.resume ? { id: h.resume.id, title: h.resume.title } : null,
   };

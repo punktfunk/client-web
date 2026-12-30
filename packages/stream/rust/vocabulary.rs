@@ -97,11 +97,8 @@ const NOT_READ: &[u64] = &[
     reg::MSG_SESSION_CAPS,
     // Sent only under `FEATURE_HOST_DECIDES`, which the page does not offer.
     reg::MSG_RATE_LINE,
-    // The page never turns the shared clipboard on.
+    // The page has no line for a clipboard the host keeps to itself.
     reg::MSG_CLIP_STATE,
-    reg::MSG_CLIP_OFFER,
-    reg::MSG_CLIP_FETCH,
-    reg::MSG_CLIP_FETCH_HDR,
     // Sent only under `FEATURE_PAD_WRITES`, which the page does not offer.
     reg::MSG_PAD_FEATURE,
     // On a transfer stream, and the page opens none: it sends and takes no files.
@@ -198,7 +195,9 @@ mod tests {
     /// [`NOT_READ`], and none is both.
     #[test]
     fn the_page_reads_or_lists_every_frame_a_host_sends() {
-        let read = frames_read_in(include_str!("session.rs"));
+        let mut read = frames_read_in(include_str!("session.rs"));
+        // The two frames that open a clipboard stream.
+        read.extend(frames_read_in(include_str!("clipboard.rs")));
         for &(name, ty, _, reader) in FRAMES {
             let skipped = NOT_READ.contains(&ty);
             assert!(!(read.contains(&ty) && skipped), "{name}: read and listed");

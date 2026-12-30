@@ -31,6 +31,7 @@ import { type DeviceBattery, deviceBattery, deviceName, tizen } from "./platform
 import { decodeStatsPanel, type StatsPanel } from "./stats-panel.ts";
 import { type TunnelFetch, tunnelFetch } from "./tunnel.ts";
 import { type Feed, wasmFeed } from "./carrier/feed.ts";
+import { ClipboardPipe, clipboardUsable, HOST_CAP_CLIPBOARD } from "./clipboard.ts";
 import { WtCarrier } from "./carrier/wt.ts";
 import { bridgeUrl, WsCarrier } from "./carrier/ws.ts";
 import { passFor, TooMany } from "./pass.ts";
@@ -323,6 +324,8 @@ export class Engine {
   private input: InputPipe | null = null;
   private audio: AudioPipe | null = null;
   private mic: MicPipe | null = null;
+  /** The shared clipboard, or `null` when this session shares none. Undefined before it is live. */
+  private clipboard: ClipboardPipe | null | undefined;
   private readonly cursor = new HostCursor();
   private host: Host | null = null;
   private pairing = false;
@@ -429,6 +432,10 @@ export class Engine {
           if (this.state.kind !== "streaming") this.updateSession();
         });
       },
+    };
+    this.feed.transfer = (stream) => {
+      if (this.clipboard) void this.clipboard.serve(stream);
+      else stream.writable.abort().catch(() => {});
     };
     if (opts.promptsUnlock) mod._pf_session_prompts?.(1);
     if (opts.uiCanvas) mod.__pfUiCanvas = opts.uiCanvas;
@@ -1563,6 +1570,8 @@ export class Engine {
     keyboardLock()?.unlock?.();
     this.mic?.stop();
     this.mic = null;
+    this.clipboard?.close();
+    this.clipboard = undefined;
     this.input?.detach();
     this.input = null;
     this.cursor.reset(this.opts.videoCanvas);
@@ -1571,6 +1580,15 @@ export class Engine {
     this.audio = null;
     this.video?.close();
     this.video = null;
+  }
+
+  /** The clipboard of a session that just went live, when someone turned it on for this host. A
+   *  host that shares none grants none, and the page server's bridge carries none. */
+  private openClipboard(origin: string): ClipboardPipe | null {
+    const carrier = this.mod.__pfCarrier;
+    if (!pf.hosts.all()[origin]?.clipboard || !carrier?.openTransfer || !clipboardUsable()) return null;
+    if (!((this.mod._pf_session_host_caps?.() ?? 0) & HOST_CAP_CLIPBOARD)) return null;
+    return new ClipboardPipe(this.mod, carrier);
   }
 
   /** Start signing a waiting challenge or pairing request once per phase transition. */
@@ -1689,9 +1707,11 @@ export class Engine {
         rawMouse: this.tunable.rawMouse,
         shortcuts: new Shortcuts(pageShortcuts(this.tunable.shortcuts).bindings.filter((b) => SHORTCUT_ACTIONS.includes(b.action))),
         onShortcut: (action, device) => this.shortcut(action, device),
+        onPaste: (source) => this.clipboard?.paste(source) ?? null,
       });
       this.input.attach();
     }
+    if (this.clipboard === undefined) this.clipboard = this.openClipboard(origin);
     // A reconfigure moves the surface absolute positions are measured against, and the pipe has
     // no other way to hear about it.
     if (this.input && v?.width && (v.width !== this.inputSize.width || v.height !== this.inputSize.height)) {
