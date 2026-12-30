@@ -1,130 +1,134 @@
-// Bidirectional stream multiplexer over `TAG.BI` frames.
-// Even stream IDs are opened by the browser; odd stream IDs are opened by the host.
+// The bridge's two-way streams, over `TAG.BI` frames. Even ids are the page's own, odd ones the
+// host's. `server/src/bridge.rs` is the other end.
 
 import type { Transfer } from "../emscripten.ts";
-import { BI_FIN, BI_RESET, type Frame, TAG } from "./frame.ts";
+import { BI_FIN, BI_MORE, BI_RESET, type Frame, TAG } from "./frame.ts";
 
-/** Chunk size for outbound `TAG.BI` writes: control frames interleave. */
-const BI_CHUNK = 64 * 1024;
-const MAX_OPEN_BI = 16;
-
-interface StreamSlot {
-  ctrl: ReadableStreamDefaultController<Uint8Array>;
-  closed: boolean;
-}
+/** The bytes of one frame, and the most frames of a stream the other end has not taken yet. The
+ *  picture and the keys share the socket: 128 KiB is what they may have to wait behind. */
+export const BI_CHUNK = 16 * 1024;
+export const BI_WINDOW = 8;
+const MAX_OPEN = 16;
 
 export class BiMux {
+  /** Each end's next id. They only rise: a frame under an older one trails a stream that is over. */
   private nextId = 0;
-  private readonly reads = new Map<number, StreamSlot>();
-  private readonly send: (f: Frame) => void;
-  private readonly onInbound: (stream: Transfer) => void;
+  private nextHostId = 1;
+  private readonly open_ = new Map<number, BiStream>();
 
-  constructor(send: (f: Frame) => void, onInbound: (stream: Transfer) => void) {
-    this.send = send;
-    this.onInbound = onInbound;
-  }
+  constructor(
+    private readonly send: (f: Frame) => void,
+    private readonly onInbound: (stream: Transfer) => void,
+  ) {}
 
-  /** Open a new browser-initiated bidirectional stream (even ID). */
+  /** Open a stream to the host. */
   open(): Transfer {
-    if (this.reads.size >= MAX_OPEN_BI) {
-      throw new Error("too many open bidirectional streams");
-    }
+    if (this.open_.size >= MAX_OPEN) throw new Error("too many open streams");
     const id = this.nextId;
-    this.nextId = (this.nextId + 2) >>> 0;
+    this.nextId += 2;
     return this.create(id);
   }
 
-  /** Deliver an inbound `TAG.BI` frame from the bridge. */
+  /** One frame from the bridge. */
   receive(id: number, flags: number, bytes: Uint8Array): void {
-    let slot = this.reads.get(id);
-    if (!slot) {
-      // Only host-initiated (odd) IDs may open a fresh inbound stream.
-      if ((id & 1) === 0 || (flags & BI_RESET) !== 0) return;
-      if (this.reads.size >= MAX_OPEN_BI) {
-        this.send({ tag: TAG.BI, id, flags: BI_RESET, bytes: new Uint8Array(0) });
-        return;
-      }
-      const stream = this.create(id);
-      slot = this.reads.get(id)!;
+    let stream = this.open_.get(id);
+    if (!stream) {
+      if (id % 2 === 0 || id < this.nextHostId || flags & BI_RESET) return;
+      this.nextHostId = id + 2;
+      if (this.open_.size >= MAX_OPEN) return this.send({ tag: TAG.BI, id, flags: BI_RESET, bytes: new Uint8Array(0) });
+      stream = this.create(id);
       this.onInbound(stream);
     }
-    if ((flags & BI_RESET) !== 0) {
-      if (!slot.closed) {
-        slot.closed = true;
-        this.reads.delete(id);
-        try {
-          slot.ctrl.error(new Error("stream reset"));
-        } catch {
-          // Already errored or closed.
-        }
-      }
-      return;
-    }
-    if (bytes.length > 0 && !slot.closed) {
-      try {
-        slot.ctrl.enqueue(new Uint8Array(bytes));
-      } catch {
-        slot.closed = true;
-        this.reads.delete(id);
-      }
-    }
-    if ((flags & BI_FIN) !== 0 && !slot.closed) {
-      slot.closed = true;
-      this.reads.delete(id);
-      try {
-        slot.ctrl.close();
-      } catch {
-        // Already closed.
-      }
-    }
+    stream.receive(flags, bytes);
   }
 
-  /** Abort all open readable halves when the underlying carrier closes. */
+  /** The session is over, and every stream with it. */
   closeAll(): void {
-    for (const [id, slot] of this.reads) {
-      if (!slot.closed) {
-        slot.closed = true;
-        try {
-          slot.ctrl.error(new Error("carrier closed"));
-        } catch {
-          // Ignore.
-        }
-      }
-      this.reads.delete(id);
+    for (const stream of [...this.open_.values()]) stream.fail("the session closed");
+  }
+
+  private create(id: number): BiStream {
+    const stream = new BiStream(
+      (flags, bytes = new Uint8Array(0)) => this.send({ tag: TAG.BI, id, flags, bytes }),
+      () => this.open_.delete(id),
+    );
+    this.open_.set(id, stream);
+    return stream;
+  }
+}
+
+class BiStream implements Transfer {
+  readonly readable: ReadableStream<Uint8Array>;
+  readonly writable: WritableStream<Uint8Array>;
+  private from!: ReadableStreamDefaultController<Uint8Array>;
+  private to!: WritableStreamDefaultController;
+  /** Frames the other end still takes. */
+  private room = BI_WINDOW;
+  private wake: (() => void) | null = null;
+  /** Halves that still run. */
+  private halves = 2;
+
+  constructor(
+    private readonly send: (flags: number, bytes?: Uint8Array) => void,
+    private readonly over: () => void,
+  ) {
+    this.readable = new ReadableStream({
+      start: (c) => void (this.from = c),
+      cancel: () => this.reset(),
+    });
+    this.writable = new WritableStream({
+      start: (c) => void (this.to = c),
+      write: (chunk) => this.write(chunk),
+      close: () => {
+        this.send(BI_FIN);
+        this.ended();
+      },
+      abort: () => this.reset(),
+    });
+  }
+
+  receive(flags: number, bytes: Uint8Array): void {
+    if (flags & BI_RESET) return this.fail("the other end gave up");
+    if (flags & BI_MORE) {
+      this.room++;
+      this.wake?.();
+    }
+    if (bytes.length) {
+      this.from.enqueue(bytes.slice());
+      this.send(BI_MORE);
+    }
+    if (flags & BI_FIN) {
+      this.from.close();
+      this.ended();
     }
   }
 
-  private create(id: number): Transfer {
-    let slot!: StreamSlot;
-    const readable = new ReadableStream<Uint8Array>({
-      start: (ctrl) => {
-        slot = { ctrl, closed: false };
-        this.reads.set(id, slot);
-      },
-      cancel: () => {
-        slot.closed = true;
-        this.reads.delete(id);
-      },
-    });
-    let ended = false;
-    const writable = new WritableStream<Uint8Array>({
-      write: (chunk) => {
-        if (ended) return;
-        for (let at = 0; at < chunk.length; at += BI_CHUNK) {
-          this.send({ tag: TAG.BI, id, flags: 0, bytes: chunk.subarray(at, Math.min(chunk.length, at + BI_CHUNK)) });
-        }
-      },
-      close: () => {
-        if (ended) return;
-        ended = true;
-        this.send({ tag: TAG.BI, id, flags: BI_FIN, bytes: new Uint8Array(0) });
-      },
-      abort: () => {
-        if (ended) return;
-        ended = true;
-        this.send({ tag: TAG.BI, id, flags: BI_RESET, bytes: new Uint8Array(0) });
-      },
-    });
-    return { readable, writable };
+  fail(why: string): void {
+    if (!this.halves) return;
+    this.halves = 0;
+    this.over();
+    this.from.error(new Error(why));
+    this.to.error(new Error(why));
+    this.wake?.();
+  }
+
+  private async write(chunk: Uint8Array): Promise<void> {
+    for (let at = 0; at < chunk.length; at += BI_CHUNK) {
+      while (!this.room && this.halves) await new Promise<void>((go) => (this.wake = go));
+      if (!this.halves) return;
+      this.room--;
+      this.send(0, chunk.subarray(at, at + BI_CHUNK));
+    }
+  }
+
+  /** Give the stream up, both ways. */
+  private reset(): void {
+    if (!this.halves) return;
+    this.send(BI_RESET);
+    this.fail("given up");
+  }
+
+  private ended(): void {
+    if (this.halves && !--this.halves) this.over();
   }
 }

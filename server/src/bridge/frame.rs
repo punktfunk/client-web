@@ -12,9 +12,12 @@ const PASS: u8 = 5;
 const PAIR: u8 = 6;
 const BI: u8 = 7;
 
-/// Bidirectional stream chunk flags ([`Frame::Bi`]).
+/// [`Frame::Bi`]: nothing follows from this end.
 pub const BI_FIN: u8 = 0x01;
+/// The stream is given up, both ways.
 pub const BI_RESET: u8 = 0x02;
+/// The sender took one frame of bytes and has room for the next.
+pub const BI_MORE: u8 = 0x04;
 
 #[derive(Debug, PartialEq)]
 pub enum Frame<'a> {
@@ -34,8 +37,7 @@ pub enum Frame<'a> {
     Pass(&'a [u8; 32]),
     /// Page to bridge, first: a stranger asking to pair.
     Pair,
-    /// Bidirectional stream data/FIN/reset (clipboard fetches). Even `id`: browser-opened;
-    /// odd `id`: host-opened.
+    /// One step of a two-way stream. The page opens even ids, the host odd ones.
     Bi { id: u32, flags: u8, bytes: &'a [u8] },
 }
 

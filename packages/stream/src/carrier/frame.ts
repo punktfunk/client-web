@@ -9,12 +9,15 @@
 //   4  both            ping: f64 sender ms; pong: the same f64, then u32 the bridge's RTT in µs
 //   5  browser → host  first: the 32-byte pass, for the paired pool
 //   6  browser → host  first, empty: a browser without a pass for this host, asking to pair
-//   7  both            bidirectional stream chunk: u32 stream id, u8 flags (bit 0 FIN, bit 1 RESET), bytes
+//   7  both            a two-way stream: u32 id, u8 flags, then bytes. Bit 0: nothing follows from
+//                      this end. Bit 1: the stream is given up, both ways. Bit 2: the sender took
+//                      one frame of bytes and has room for the next.
 
 export const TAG = { DATAGRAM: 0, CONTROL: 1, UNI: 2, CLOSE: 3, PING: 4, PASS: 5, PAIR: 6, BI: 7 } as const;
 
 export const BI_FIN = 0x01;
 export const BI_RESET = 0x02;
+export const BI_MORE = 0x04;
 
 export type Frame =
   | { tag: typeof TAG.DATAGRAM | typeof TAG.CONTROL | typeof TAG.UNI; bytes: Uint8Array }
