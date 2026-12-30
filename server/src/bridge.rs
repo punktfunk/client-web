@@ -306,8 +306,8 @@ enum End {
 
 const LEAVE: End = End::Left(0, Bytes::new());
 
-/// Four pumps (§3.4): page → host here, host datagrams and host streams each in a task, and one
-/// writer onto the socket. Returns the session's close code.
+/// Five pumps (§3.4): page → host here, host datagrams, host streams and two-way streams each in a
+/// task, and one writer onto the socket. Returns the session's close code.
 async fn relay(socket: WebSocket, conn: &Connection, counts: &Arc<Counts>) -> u32 {
     let (sink, mut page) = socket.split();
     let (datagrams, datagrams_rx) = mpsc::channel(QUEUE);

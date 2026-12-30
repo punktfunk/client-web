@@ -1583,7 +1583,7 @@ export class Engine {
   }
 
   /** The clipboard of a session that just went live, when someone turned it on for this host. A
-   *  host that shares none grants none, and the page server's bridge carries none. */
+   *  host that shares none grants none. */
   private openClipboard(origin: string): ClipboardPipe | null {
     const carrier = this.mod.__pfCarrier;
     if (!pf.hosts.all()[origin]?.clipboard || !carrier?.openTransfer || !clipboardUsable()) return null;
