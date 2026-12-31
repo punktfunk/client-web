@@ -25,6 +25,7 @@ import {
   originOf,
   type LibraryEntry,
   type ListedProfile,
+  letterboxScale,
   linkFor,
   onPass,
   packaged,
@@ -51,6 +52,7 @@ import {
   settings,
   type Shortcuts,
   statusOf,
+  syntheticDisplayMm,
   type UnlockForm,
   unlockForm,
   unlockNeed,
@@ -194,6 +196,8 @@ class App {
   private menuOpen = false;
   private prefs: Settings = settings.get();
   private resizeTimer = 0;
+  /** The effective DPR last sent to the host for the current stream. */
+  private lastStreamDpr = 1;
   /** This page went fullscreen for a stream, and goes back when the stream's page returns. */
   private fullscreened = false;
   /** A stream held at the profile gate, or a Switch profile in progress. Cleared to cancel: every
@@ -1292,13 +1296,14 @@ class App {
    * worth sending are the ones that change something.
    */
   private watchSize(): void {
-    const observer = new ResizeObserver(() => {
+    const schedule = () => {
       // A fixed resolution hides the toggle, and so must turn it off.
       if (!this.prefs.resizeStream || this.prefs.width !== 0) return;
       const now = this.engine.current;
       if (now.kind !== "streaming") return;
       const [width, height] = size(this.uiCanvas);
-      if (width === now.stats.width && height === now.stats.height) return;
+      const dpr = effectiveDpr();
+      if (width === now.stats.width && height === now.stats.height && dpr === this.lastStreamDpr) return;
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => {
         // Re-checked after the wait: the window may have gone back to where it started, and
@@ -1306,11 +1311,29 @@ class App {
         const then = this.engine.current;
         if (then.kind !== "streaming") return;
         const [w, h] = size(this.uiCanvas);
-        if (w === then.stats.width && h === then.stats.height) return;
-        this.engine.reconfigure(w, h, this.prefs.fps);
+        const nextDpr = effectiveDpr();
+        if (w === then.stats.width && h === then.stats.height && nextDpr === this.lastStreamDpr) return;
+        this.lastStreamDpr = nextDpr;
+        this.engine.reconfigure(w, h, this.prefs.fps, syntheticDisplayMm(w, h, nextDpr));
       }, RESIZE_DEBOUNCE_MS);
-    });
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(this.uiCanvas);
+    // Moving the browser window to another monitor or changing OS scale can change
+    // `devicePixelRatio` even when the CSS box does not resize.
+    const watchDpr = () => {
+      if (typeof window.matchMedia !== "function") return;
+      const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      mq.addEventListener(
+        "change",
+        () => {
+          schedule();
+          watchDpr();
+        },
+        { once: true },
+      );
+    };
+    watchDpr();
   }
 
   /** Stream `entry`, or the desktop, from `origin` — the open shelf unless named. A host that is
@@ -1580,13 +1603,25 @@ class App {
   }
 
   /** The desktop stream the settings and the window ask for. */
-  private streamOptions(): { width: number; height: number; fps: number; bitrateKbps: number } {
+  private streamOptions(): {
+    width: number;
+    height: number;
+    fps: number;
+    bitrateKbps: number;
+    displayMm: [number, number] | null;
+  } {
     const [fit, fitHeight] = size(this.uiCanvas);
+    const fixed = this.prefs.width !== 0;
+    const width = this.prefs.width || fit;
+    const height = this.prefs.height || fitHeight;
+    const dpr = effectiveDpr();
+    this.lastStreamDpr = dpr;
     return {
-      width: this.prefs.width || fit,
-      height: this.prefs.height || fitHeight,
+      width,
+      height,
       fps: this.prefs.fps,
       bitrateKbps: this.prefs.bitrateKbps,
+      displayMm: streamDisplayMm(width, height, this.uiCanvas, fixed, this.prefs.fullscreen, dpr),
     };
   }
 }
@@ -1675,6 +1710,28 @@ function sentence(message: string): string {
  *  `https://` that `originOf` put there. */
 const bare = (origin: string): string => origin.replace(/^https:\/\//, "");
 
+/** Effective backing density used by `size(canvas)`: capped at 2×. */
+function effectiveDpr(): number {
+  return Math.min(window.devicePixelRatio || 1, 2);
+}
+
+/** Synthesize physical picture dimensions for `width × height` so the host matches the browser's
+ *  CSS-pixel density. A fixed resolution is letterboxed into the page, or into the screen when the
+ *  stream goes fullscreen. */
+function streamDisplayMm(
+  width: number,
+  height: number,
+  canvas: HTMLCanvasElement,
+  fixed: boolean,
+  fullscreen: boolean,
+  dpr: number,
+): [number, number] | null {
+  if (!fixed) return syntheticDisplayMm(width, height, dpr);
+  const cssW = fullscreen && window.screen?.width > 0 ? window.screen.width : canvas.clientWidth;
+  const cssH = fullscreen && window.screen?.height > 0 ? window.screen.height : canvas.clientHeight;
+  return syntheticDisplayMm(width, height, letterboxScale(width, height, cssW, cssH, dpr));
+}
+
 /** The stream mode from the canvas's box: device pixels capped at 2×, and always even.
  *
  * H.264/HEVC are 4:2:0 — one chroma sample per 2×2 luma block — so a codec has no valid chroma
@@ -1683,7 +1740,7 @@ const bare = (origin: string): string => origin.replace(/^https:\/\//, "");
  * Measured only: the console sizes the canvas's buffer itself, and a write here would clear the
  * frame it just drew. */
 function size(canvas: HTMLCanvasElement): [number, number] {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = effectiveDpr();
   const even = (px: number) => Math.max(2, Math.floor(px) & ~1);
   return [even(canvas.clientWidth * dpr), even(canvas.clientHeight * dpr)];
 }
