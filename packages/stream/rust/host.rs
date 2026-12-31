@@ -243,17 +243,26 @@ pub extern "C" fn pf_console_pointer(kind: u32, x: f32, y: f32, dy: f32) -> i32 
     with_app(0, |app| i32::from(app.console.pointer(input)))
 }
 
-/// Every pad the page reads, merged into one sample: bits 0–5 are A, B, X, Y, L1, R1 and bits
-/// 6–9 the D-pad's up, down, left, right; the left stick is SDL's range, +y down. Called once a
-/// frame, held or not, so a held direction repeats.
+/// Every pad the page reads, merged into one sample: bits 0–5 are A, B, X, Y, L1, R1, bits 6–9
+/// the D-pad's up, down, left, right and bit 10 is ⧉; the left stick is SDL's range, +y down, and
+/// the triggers run from 0 at rest to 32767. Called once a frame, held or not, so a held
+/// direction or trigger repeats.
 #[unsafe(no_mangle)]
-pub extern "C" fn pf_console_pad(buttons: u32, lx: i32, ly: i32) {
+pub extern "C" fn pf_console_pad(buttons: u32, lx: i32, ly: i32, lt: i32, rt: i32) {
     let bit = |i: u32| buttons & (1 << i) != 0;
     let sample = MenuSample {
-        // The seventh is ☰, which opens the split screen map: the page plays one stream. The
-        // last is ⧉, which the page does not send yet, nor the triggers.
-        buttons: [bit(0), bit(1), bit(2), bit(3), bit(4), bit(5), false, false],
-        triggers: [0; 2],
+        // The seventh is ☰, which opens the split screen map: the page plays one stream.
+        buttons: [
+            bit(0),
+            bit(1),
+            bit(2),
+            bit(3),
+            bit(4),
+            bit(5),
+            false,
+            bit(10),
+        ],
+        triggers: [lt, rt].map(|t| t.clamp(0, 32767) as i16),
         lx: lx.clamp(-32768, 32767) as i16,
         ly: ly.clamp(-32768, 32767) as i16,
         dpad: [bit(6), bit(7), bit(8), bit(9)],

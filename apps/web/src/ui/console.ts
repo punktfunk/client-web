@@ -47,6 +47,7 @@ import { getLocale } from "../paraglide/runtime.js";
 import { CjkFonts, familyFor } from "./cjk-font.ts";
 import { FrameMeter, type Row, type Step, Sweep, table } from "./console-cost.ts";
 import { hostRow, originFor } from "./console-hosts.ts";
+import { padSample } from "./console-pad.ts";
 import { pageSettings, startMode } from "./console-settings.ts";
 import { coverBytes } from "./cover.ts";
 import type { Actions, HostCard, Screen, Ui } from "./types.ts";
@@ -131,10 +132,6 @@ const WAKE_TIMEOUT_S = 60;
  *  decodes at once. */
 const COVERS_PER_FRAME = 3;
 const COVERS_DECODING = 4;
-
-/** A standard-mapping pad's buttons, in the order `pf_console_pad` reads its bits: A, B, X, Y,
- *  L1, R1, then the D-pad's up, down, left, right. */
-const PAD_BITS = [0, 1, 2, 3, 4, 5, 12, 13, 14, 15];
 
 export class ConsoleUi implements Ui {
   private actions: Actions | null = null;
@@ -638,35 +635,14 @@ export class ConsoleUi implements Ui {
     if (this.engine.console.pointer(kind, x, y)) e.preventDefault();
   }
 
-  /** Every standard-mapping pad, merged into one sample: any pad can drive the console. */
+  /** Every pad, merged: any of them can drive the console. */
   private pad(): void {
-    let buttons = 0;
-    let lx = 0;
-    let ly = 0;
-    const ids: string[] = [];
-    let pressed: string | null = null;
-    for (const g of navigator.getGamepads()) {
-      if (!g || g.mapping !== "standard") continue;
-      ids.push(g.id);
-      let own = 0;
-      PAD_BITS.forEach((b, bit) => {
-        if (g.buttons[b]?.pressed) own |= 1 << bit;
-      });
-      if (own) pressed = g.id;
-      buttons |= own;
-      const x = g.axes[0] ?? 0;
-      const y = g.axes[1] ?? 0;
-      if (Math.hypot(x, y) > Math.hypot(lx, ly) / 32767) {
-        lx = Math.round(x * 32767);
-        ly = Math.round(y * 32767);
-      }
-      // A cue plays on the pad that pressed or pushed its stick past half way.
-      if (own || Math.hypot(x, y) > 0.5) this.acted = g.index;
-    }
-    if (buttons || lx || ly) this.inputAt = performance.now();
+    const { buttons, lx, ly, lt, rt, ids, pressed, acted } = padSample(navigator.getGamepads());
+    if (acted !== null) this.acted = acted;
+    if (buttons || lx || ly || lt || rt) this.inputAt = performance.now();
     const kept = this.legendPad !== null && ids.includes(this.legendPad) ? this.legendPad : null;
     this.legend(pressed ?? kept ?? ids[0] ?? null);
-    this.engine.console.pad(buttons, lx, ly);
+    this.engine.console.pad(buttons, lx, ly, lt, rt);
   }
 
   /** Legends in the pad's own family: a Switch pad's B sits where an Xbox pad's A does. */

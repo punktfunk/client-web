@@ -47,7 +47,7 @@ export interface PunktfunkModule {
   _pf_key(key: number, shift: number, repeat: number): number;
   _pf_console_text(ptr: number, len: number): void;
   _pf_console_pointer(kind: number, x: number, y: number, dy: number): number;
-  _pf_console_pad(buttons: number, lx: number, ly: number): void;
+  _pf_console_pad(buttons: number, lx: number, ly: number, lt: number, rt: number): void;
   _pf_console_phase(phase: number, ptr: number, len: number): void;
   /** Move what the console's prompt typed for its last `Launch` into the session, for that
    *  launch's `Hello`. `1` when it typed one. */

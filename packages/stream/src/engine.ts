@@ -1145,8 +1145,10 @@ export class Engine {
     text: (text: string): void => withStr(this.mod, [text], (p, n) => this.mod._pf_console_text(p, n)),
     /** A pointer event in canvas pixels; see `pf_console_pointer` for the kinds. */
     pointer: (kind: number, x: number, y: number, dy = 0): boolean => this.mod._pf_console_pointer(kind, x, y, dy) === 1,
-    /** Every pad merged into one sample, once a frame: buttons as bits, the left stick +y down. */
-    pad: (buttons: number, lx: number, ly: number): void => this.mod._pf_console_pad(buttons, lx, ly),
+    /** Every pad merged into one sample, once a frame: buttons as bits, the left stick +y down, the
+     *  triggers from 0 to 32767. */
+    pad: (buttons: number, lx: number, ly: number, lt: number, rt: number): void =>
+      this.mod._pf_console_pad(buttons, lx, ly, lt, rt),
     /** Where the session the console asked for stands: 0 connecting, 1 streaming, 2 failed,
      *  3 ended, 4 reconnecting. */
     phase: (phase: number, message = ""): void =>
