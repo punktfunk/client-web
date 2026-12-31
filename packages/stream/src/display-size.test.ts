@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { syntheticDisplayMm } from "./display-size.ts";
+import { letterboxScale, syntheticDisplayMm } from "./display-size.ts";
 
 /** Exact JS mirror of `pf-vdisplay`'s `panel_scale::for_panel` to verify round-trip fidelity. */
 function hostForPanel(px: [number, number], mm: [number, number] | null): number | null {
@@ -25,6 +25,8 @@ function hostForPanel(px: [number, number], mm: [number, number] | null): number
 test("syntheticDisplayMm returns null for unscaled or invalid inputs", () => {
   assert.equal(syntheticDisplayMm(1920, 1080, 1), null);
   assert.equal(syntheticDisplayMm(3840, 2160, 0.75), null);
+  assert.equal(syntheticDisplayMm(1920, 970, 1.1), null);
+  assert.notEqual(syntheticDisplayMm(1920, 970, 1.125), null);
   assert.equal(syntheticDisplayMm(0, 1080, 1.5), null);
   assert.equal(syntheticDisplayMm(1920, -1, 1.5), null);
   assert.equal(syntheticDisplayMm(1920, 1080, Number.NaN), null);
@@ -67,6 +69,21 @@ test("syntheticDisplayMm inverts host panel_scale across laptop and desktop mode
 test("syntheticDisplayMm clamps output to positive u16 values", () => {
   const tiny = syntheticDisplayMm(2, 2, 4);
   assert.deepEqual(tiny, [1, 1]);
-  const huge = syntheticDisplayMm(1_000_000, 1_000_000, 1.01);
+  const huge = syntheticDisplayMm(1_000_000, 1_000_000, 1.25);
   assert.deepEqual(huge, [65535, 65535]);
+});
+
+test("a fixed resolution scales by the side that fills the screen", () => {
+  const cases: Array<[string, [number, number], [number, number], number | null]> = [
+    ["3440x1440 on 4K at 200 %", [3440, 1440], [1920, 1080], 1.75],
+    ["1440p on 4K at 200 %", [2560, 1440], [1920, 1080], 1.25],
+    ["1080p on 4K at 200 %", [1920, 1080], [1920, 1080], null],
+    ["1080p on a 14-inch MacBook", [1920, 1080], [1512, 982], 1.25],
+    ["4K on a 14-inch MacBook, capped", [3840, 2160], [1512, 982], 2],
+  ];
+  for (const [name, px, box, want] of cases) {
+    const mm = syntheticDisplayMm(...px, letterboxScale(...px, ...box, 2));
+    assert.equal(hostForPanel(px, mm), want, name);
+  }
+  assert.equal(letterboxScale(1920, 1080, 0, 0, 1.5), 1.5, "a box not laid out yet");
 });

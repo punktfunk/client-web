@@ -286,14 +286,6 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
         if c.phase != Phase::Live || c.asked.unwrap_or(current) == ask {
             return;
         }
-        let display_mm = if ask.display_mm == c.display_mm {
-            punktfunk_core::quic::DisplaySize::Kept
-        } else {
-            match ask.display_mm {
-                Some((w, h)) => punktfunk_core::quic::DisplaySize::Mm(w, h),
-                None => punktfunk_core::quic::DisplaySize::Unknown,
-            }
-        };
         c.asked = Some(ask);
         send(&Reconfigure {
             mode: punktfunk_core::config::Mode {
@@ -308,7 +300,8 @@ pub extern "C" fn pf_session_reconfigure(width: u32, height: u32, fps: u32) {
             hdr: None,
             // The page shows the mode it asks for; it renders at no scale above it.
             view: None,
-            display_mm,
+            // Never `Kept`: that keeps the size of an earlier ask the host has yet to answer.
+            display_mm: punktfunk_core::quic::DisplaySize::changed(ask.display_mm),
             monitor_mm: punktfunk_core::quic::DisplaySize::Kept,
         });
     });
@@ -451,6 +444,7 @@ pub extern "C" fn pf_session_display_mm(w_mm: u32, h_mm: u32) {
     });
     DISPLAY_MM.with(|d| d.set(mm));
 }
+
 /// `Pending` frames the host sent since `Hello`. Non-zero: it admitted this device and holds
 /// the dial, for an approval or while a profile's desktop starts.
 #[unsafe(no_mangle)]

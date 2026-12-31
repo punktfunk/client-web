@@ -25,6 +25,7 @@ import {
   originOf,
   type LibraryEntry,
   type ListedProfile,
+  letterboxScale,
   linkFor,
   onPass,
   packaged,
@@ -1715,9 +1716,8 @@ function effectiveDpr(): number {
 }
 
 /** Synthesize physical picture dimensions for `width × height` so the host matches the browser's
- *  CSS-pixel density. In fixed-resolution mode, scale down proportionally when the chosen mode is
- *  smaller than the display's native pixel count (e.g. streaming 1080p on a 4K@200% monitor stays
- *  at 1× instead of magnifying to 960×540 logical pixels). */
+ *  CSS-pixel density. A fixed resolution is letterboxed into the page, or into the screen when the
+ *  stream goes fullscreen. */
 function streamDisplayMm(
   width: number,
   height: number,
@@ -1729,8 +1729,7 @@ function streamDisplayMm(
   if (!fixed) return syntheticDisplayMm(width, height, dpr);
   const cssW = fullscreen && window.screen?.width > 0 ? window.screen.width : canvas.clientWidth;
   const cssH = fullscreen && window.screen?.height > 0 ? window.screen.height : canvas.clientHeight;
-  const scale = cssW > 0 && cssH > 0 ? Math.min(dpr, width / cssW, height / cssH) : dpr;
-  return syntheticDisplayMm(width, height, scale);
+  return syntheticDisplayMm(width, height, letterboxScale(width, height, cssW, cssH, dpr));
 }
 
 /** The stream mode from the canvas's box: device pixels capped at 2×, and always even.
