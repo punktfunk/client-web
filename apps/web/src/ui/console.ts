@@ -178,7 +178,7 @@ export class ConsoleUi implements Ui {
   private profilesAsk: { origin: string; fp: string; at: number } | null = null;
   /** A session the console dialled, so a failure or an end is reported back to it. */
   private dialled = false;
-  /** A shelf the console asked for whose host is still being reached: a failure lands on it. */
+  /** A shelf the console asked for that has not come yet: a failure lands on it. */
   private fetching: string | null = null;
   /** The management API of the host whose shelf the console shows: its launch hold asks it what
    *  is running. */
@@ -771,7 +771,8 @@ export class ConsoleUi implements Ui {
       // Still asking: a shelf only when a launch is waiting on it.
       if (live && this.pendingPlay?.origin !== origin) return;
     }
-    if (this.fetching === origin) this.fetching = null;
+    const asked = this.fetching === origin;
+    if (asked) this.fetching = null;
     if (this.shelf !== origin) {
       this.shelf = origin;
       const now = this.engine.current;
@@ -781,11 +782,15 @@ export class ConsoleUi implements Ui {
       }
       this.gamesSent = "";
       this.artSent.clear();
-      // A pairing that just finished: the console's Pair screen waits for this.
+      // A pairing the console asked for has just finished: its Pair screen waits for this.
       const fp = this.fingerprint(origin);
-      if (fp) this.pushPair({ Paired: { key: fp } });
+      if (fp && this.pairReq !== NO_REQ) {
+        this.pushPair({ Paired: { key: fp } });
+        this.pairReq = NO_REQ;
+      }
       this.pushHosts();
-      c.push(CONSOLE_PUSH.NAVIGATE, { library: this.row(origin) });
+      // A shelf the console asked for comes to where the console stands, on Home or in Games.
+      if (!asked) c.push(CONSOLE_PUSH.NAVIGATE, { library: this.row(origin) });
       c.push(CONSOLE_PUSH.LIBRARY_BEGIN, null);
     }
     const play = this.pendingPlay;
@@ -984,6 +989,7 @@ export class ConsoleUi implements Ui {
       case "FetchLibrary": {
         if (!origin) return;
         this.libraryReq = reqOf(body);
+        this.fetching = origin;
         const now = this.engine.current;
         if (now.kind === "ready" && now.origin === origin) {
           // Already there: hand the shelf what the app has, read again when the pick moved.
@@ -993,7 +999,6 @@ export class ConsoleUi implements Ui {
           if (this.screen?.kind === "library") this.library(this.screen);
           return;
         }
-        this.fetching = origin;
         this.actions?.connect(origin);
         return;
       }
@@ -1073,6 +1078,7 @@ export class ConsoleUi implements Ui {
         // idle rather than back to Pair.
         const req = reqOf(body);
         if (req.host !== this.pairReq.host || req.epoch !== this.pairReq.epoch) return;
+        this.pairReq = NO_REQ;
         if (this.pendingKnock === null && this.engine.current.kind !== "awaiting-approval") return;
         this.pendingKnock = null;
         this.actions?.back();
