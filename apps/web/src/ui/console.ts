@@ -33,6 +33,7 @@ import {
   packaged,
   padKind,
   pageLog,
+  type PictureKind,
   remoteKey,
   type ProfilePick,
   reqOf,
@@ -49,7 +50,7 @@ import { FrameMeter, type Row, type Step, Sweep, table } from "./console-cost.ts
 import { hostRow, originFor } from "./console-hosts.ts";
 import { padSample } from "./console-pad.ts";
 import { pageSettings, startMode } from "./console-settings.ts";
-import { coverBytes } from "./cover.ts";
+import { type Cover, cover, pictureBytes } from "./cover.ts";
 import type { Actions, HostCard, Screen, Ui } from "./types.ts";
 
 /** Index into the console's key table (`KEYS` in `rust/host.rs`). Anything absent stays the
@@ -132,6 +133,8 @@ const WAKE_TIMEOUT_S = 60;
  *  decodes at once. */
 const COVERS_PER_FRAME = 3;
 const COVERS_DECODING = 4;
+/** A cover that did not load: the console draws the title's name in its place. */
+const NO_COVER: Cover = { bitmap: new Uint8Array(), kept: new Uint8Array() };
 
 export class ConsoleUi implements Ui {
   private actions: Actions | null = null;
@@ -219,7 +222,7 @@ export class ConsoleUi implements Ui {
   private settledAt = -1;
   /** Covers the browser has decoded, waiting to go over a few a frame, with the shelf each is
    *  for; and the decodes still to run, a few at once. */
-  private readonly covers: Array<[string, string, Uint8Array]> = [];
+  private readonly covers: Array<[string, string, Cover]> = [];
   private readonly toDecode: Array<() => Promise<void>> = [];
   private decoding = 0;
   /** The main thread's long tasks that were not a console frame, in ms since the last frame
@@ -393,10 +396,10 @@ export class ConsoleUi implements Ui {
     // Timed with the frame: the copy into wasm is this page's own cost of a cover.
     const before = performance.now();
     for (let n = 0; n < COVERS_PER_FRAME && this.covers.length > 0; n++) {
-      const [shelf, id, bytes] = this.covers.shift()!;
+      const [shelf, id, { bitmap, kept }] = this.covers.shift()!;
       if (shelf !== this.shelf) continue;
       this.artAt = before;
-      this.engine.console.art(id, bytes);
+      this.engine.console.art(id, bitmap, kept);
     }
     // Room again for the next decodes.
     if (this.toDecode.length > 0) this.decodeNext();
@@ -820,12 +823,11 @@ export class ConsoleUi implements Ui {
       this.artSent.add(id);
       this.toDecode.push(async () => {
         try {
-          const blob = await (await fetch(url)).blob();
-          // Decoded and sized by the browser where it can; the encoded bytes otherwise.
-          const bytes = (await coverBytes(blob)) ?? new Uint8Array(await blob.arrayBuffer());
-          if (this.shelf === origin) this.covers.push([origin, id, bytes]);
+          const read = url ? await cover(await (await fetch(url)).blob()) : NO_COVER;
+          if (this.shelf === origin) this.covers.push([origin, id, read]);
         } catch {
           // A cover that fails stays asked for: a redraw is not a retry, a new shelf is.
+          if (this.shelf === origin) this.covers.push([origin, id, NO_COVER]);
         }
       });
     }
@@ -914,6 +916,7 @@ export class ConsoleUi implements Ui {
       this.live.textContent = e.announce;
       return;
     }
+    if ("pictures" in e) return this.readPictures(e.pictures);
     if ("missing" in e) {
       // The UI language picks the Han shapes, then the browser's list.
       this.fonts ??= new CjkFonts(
@@ -1152,7 +1155,7 @@ export class ConsoleUi implements Ui {
       const blob = await (await fetch(shown)).blob();
       URL.revokeObjectURL(shown);
       // The browser reads what the console's own decoders can't.
-      this.engine.console.avatar(url, (await coverBytes(blob)) ?? new Uint8Array(await blob.arrayBuffer()));
+      this.engine.console.avatar(url, (await cover(blob)).bitmap);
     } catch (e) {
       console.warn("punktfunk: profile picture did not load", e);
     }
@@ -1173,22 +1176,36 @@ export class ConsoleUi implements Ui {
     this.hiddenRows = new Map(rows.map((e) => [e.id, e]));
     this.pushHidden(fp, profile, { Listed: rows.map((e) => game(e, undefined)) });
     for (const e of rows) {
-      const art = e.art?.portrait ?? e.art?.header;
+      const art = e.art?.portrait ?? e.art?.header ?? e.art?.hero;
       if (!art || this.artSent.has(e.id)) continue;
       this.artSent.add(e.id);
       this.toDecode.push(async () => {
         try {
-          const url = await host.art(art);
-          if (!url) return;
-          const blob = await (await fetch(url)).blob();
-          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
-          const bytes = (await coverBytes(blob)) ?? new Uint8Array(await blob.arrayBuffer());
-          if (this.shelf === origin) this.covers.push([origin, e.id, bytes]);
+          const blob = await readPicture(host, art);
+          const read = blob ? await cover(blob) : NO_COVER;
+          if (this.shelf === origin) this.covers.push([origin, e.id, read]);
         } catch {
           this.artSent.delete(e.id);
         }
       });
     }
+    this.decodeNext();
+  }
+
+  /** Read the wide pictures and logos the console's pages wait for, before the covers that wait: a
+   *  player looks at the title they are of. Each ask is answered, with `null` where the title names
+   *  no such picture or it does not load, and nothing is kept: the console asks again when it wants
+   *  one again. A shelf that is no longer shown gets no answer, since its asks went with it. */
+  private readPictures(asks: ReadonlyArray<{ id: string; kind: PictureKind }>): void {
+    const api = this.hostApi;
+    const jobs = asks.map(({ id, kind }) => async () => {
+      const entry = this.entriesSent.find((e) => e.id === id) ?? this.hiddenRows.get(id);
+      const url = entry?.art?.[kind];
+      const blob = api && url ? await readPicture(api.host, url).catch(() => null) : null;
+      const bytes = blob && (await pictureBytes(blob, this.canvas.width, this.canvas.height));
+      if (this.hostApi === api) this.engine.console.picture(id, kind, bytes);
+    });
+    this.toDecode.unshift(...jobs);
     this.decodeNext();
   }
 
@@ -1286,6 +1303,18 @@ function imeField(): HTMLInputElement {
   return input;
 }
 
+/** The picture at `url`, one the host names, whole; `null` where the host has none there. */
+async function readPicture(host: Host, url: string): Promise<Blob | null> {
+  const shown = await host.art(url);
+  if (!shown) return null;
+  try {
+    const res = await fetch(shown);
+    return res.ok ? await res.blob() : null;
+  } finally {
+    if (shown.startsWith("blob:")) URL.revokeObjectURL(shown);
+  }
+}
+
 /** A library entry as the console's shelf draws it. */
 function game(e: LibraryEntry, running: string | undefined): ConsoleGame {
   return {
@@ -1298,6 +1327,12 @@ function game(e: LibraryEntry, running: string | undefined): ConsoleGame {
     developer: e.developer ?? null,
     year: e.release_year ?? null,
     genres: [...(e.genres ?? [])],
+    description: e.description ?? null,
+    players: e.players ?? null,
+    art: e.art ?? {},
+    stats: e.stats ?? null,
+    // The generated client does not name this one.
+    first_seen_unix_ms: (e["first_seen_unix_ms"] as number | undefined) ?? null,
     running: e.title === running,
   };
 }

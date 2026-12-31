@@ -14,6 +14,7 @@
 
 use pf_client_core::console::{PointerButton, PointerInput, SessionPhase};
 use pf_client_core::haptics::Feel;
+use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::{MenuNav, MenuSample};
 use pf_console_ui::bridge::{
     apply_push, phase_code, CreateOptions, Event, Pads, Published, Push, Routed,
@@ -42,8 +43,8 @@ const GPU_CACHE_BYTES: usize = MIN_GPU_CACHE_BYTES;
 /// A frame at most this often once the console is idle, as on Apple.
 const IDLE_FRAME: Duration = Duration::from_micros(33_333);
 
-/// Covers decoded per frame. The shell's own decoder runs on a thread a browser page cannot
-/// start, so they are decoded here, a few a frame, and a filling shelf does not stutter.
+/// Covers taken per frame. The page hands each over as a bitmap the browser has decoded, so a few
+/// a frame cost a copy each, and a filling shelf does not stutter.
 const ART_PER_FRAME: usize = 3;
 
 unsafe extern "C" {
@@ -73,8 +74,9 @@ struct App {
     nav: MenuNav,
     /// The haptic cues the pad's menu events returned since the last drain.
     feels: Vec<Feel>,
-    /// Covers waiting to be decoded: the shell publishes the scale once a shelf has drawn.
-    art: VecDeque<(String, Vec<u8>)>,
+    /// Covers waiting to be taken, each as its bitmap and its small copy: the shell publishes the
+    /// scale once a shelf has drawn.
+    art: VecDeque<(String, Vec<u8>, Vec<u8>)>,
 }
 
 thread_local! {
@@ -107,6 +109,18 @@ unsafe fn utf8<'a>(ptr: *const u8, len: u32) -> Option<&'a str> {
     }
     // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
     std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len as usize) }).ok()
+}
+
+/// A copy of the `len` bytes at `ptr`, where there are any.
+///
+/// # Safety
+/// `ptr` is null or points to `len` readable bytes for the call.
+unsafe fn image(ptr: *const u8, len: u32) -> Option<Vec<u8>> {
+    if ptr.is_null() || len == 0 {
+        return None;
+    }
+    // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
+    Some(unsafe { std::slice::from_raw_parts(ptr, len as usize) }.to_vec())
 }
 
 fn json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
@@ -361,24 +375,69 @@ pub unsafe extern "C" fn pf_console_push(kind: u32, ptr: *const u8, len: u32) {
     });
 }
 
-/// One title's cover, encoded (JPEG/PNG). Decoded a few a frame once a shelf has said at what
-/// scale.
+/// One title's cover: its bitmap, and in the last `kept` of the `len` bytes the small encoded
+/// copy that the shell draws it from again. Taken a few a frame once a shelf has said at what
+/// scale. With no bytes the cover did not load, and the title's name stands there.
 ///
 /// # Safety
 /// `id` points to `id_len` readable bytes of UTF-8 and `bytes` to `len` readable bytes, for the
-/// call.
+/// call; `kept` is at most `len`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pf_console_art(id: *const u8, id_len: u32, bytes: *const u8, len: u32) {
+pub unsafe extern "C" fn pf_console_art(
+    id: *const u8,
+    id_len: u32,
+    bytes: *const u8,
+    len: u32,
+    kept: u32,
+) {
     // SAFETY: the caller guarantees `id_len` readable bytes at `id`.
     let Some(id) = (unsafe { utf8(id, id_len) }) else {
         return;
     };
-    if bytes.is_null() || len == 0 {
-        return;
-    }
     // SAFETY: the caller guarantees `len` readable bytes at `bytes`.
-    let bytes = unsafe { std::slice::from_raw_parts(bytes, len as usize) }.to_vec();
-    with_app((), |app| app.art.push_back((id.to_string(), bytes)));
+    let mut bitmap = unsafe { image(bytes, len) }.unwrap_or_default();
+    let kept = bitmap.split_off(bitmap.len().saturating_sub(kept as usize));
+    with_app((), |app| app.art.push_back((id.to_string(), bitmap, kept)));
+}
+
+/// The answer to one of the `{"pictures": …}` asks: the picture, encoded, or `len` 0 where the
+/// title has none. The place then shows the next thing it can.
+///
+/// # Safety
+/// `id` points to `id_len` and `kind` to `kind_len` readable bytes of UTF-8, and `bytes` to `len`
+/// readable bytes, for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pf_console_picture(
+    id: *const u8,
+    id_len: u32,
+    kind: *const u8,
+    kind_len: u32,
+    bytes: *const u8,
+    len: u32,
+) {
+    // SAFETY: the caller guarantees the readable bytes at `id` and `kind`.
+    let (Some(id), Some(kind)) = (unsafe { (utf8(id, id_len), utf8(kind, kind_len)) }) else {
+        return;
+    };
+    let kinds = [ArtKind::Wide, ArtKind::Header, ArtKind::Logo];
+    let Some(kind) = (kinds.into_iter()).find(|k| picture_field(*k) == Some(kind)) else {
+        return;
+    };
+    // SAFETY: the caller guarantees `len` readable bytes at `bytes`.
+    let picture = unsafe { image(bytes, len) };
+    with_app((), |app| {
+        app.handles.library.push_picture(id, kind, picture);
+    });
+}
+
+/// The art field a page's ask of `kind` is served by. A cover comes unasked.
+fn picture_field(kind: ArtKind) -> Option<&'static str> {
+    match kind {
+        ArtKind::Cover => None,
+        ArtKind::Wide => Some("hero"),
+        ArtKind::Header => Some("header"),
+        ArtKind::Logo => Some("logo"),
+    }
 }
 
 /// A profile's picture, encoded, under the URL `ConsoleCmd::FetchAvatar` named.
@@ -498,17 +557,19 @@ impl App {
             return;
         };
         for _ in 0..ART_PER_FRAME {
-            let Some((id, bytes)) = self.art.pop_front() else {
+            let Some((id, bitmap, kept)) = self.art.pop_front() else {
                 return;
             };
-            if let Some(poster) = decode_poster_off_thread(&bytes, k) {
-                self.handles.library.push_decoded(id, poster);
+            if let Some(poster) = decode_poster_off_thread(&bitmap, k) {
+                self.handles.library.push_decoded(id.clone(), poster);
             }
+            self.handles.library.push_art(id, kept);
         }
     }
 
     /// What the shell raised since the last call, as the JSON `pf_console_event` carries: its
-    /// events, its commands, and `{"missing": "…"}` for the chars no face drew.
+    /// events, its commands, `{"pictures": [{"id", "kind"}]}` for the wide pictures and logos its
+    /// pages wait for, the most wanted first, and `{"missing": "…"}` for the chars no face drew.
     fn drain(&mut self) -> Vec<String> {
         let mut out: Vec<String> = self
             .feels
@@ -524,6 +585,15 @@ impl App {
                 Ok(c) => out.push(format!("{{\"cmd\":{c}}}")),
                 Err(e) => println!("punktfunk-web: console command not sent: {e}"),
             }
+        }
+        let asks = self.handles.library.take_picture_asks().into_iter();
+        let asks: Vec<_> = asks
+            .filter_map(|(id, kind)| {
+                Some(serde_json::json!({ "id": id, "kind": picture_field(kind)? }))
+            })
+            .collect();
+        if !asks.is_empty() {
+            out.push(serde_json::json!({ "pictures": asks }).to_string());
         }
         let missing = self.console.take_missing_chars();
         if !missing.is_empty() {

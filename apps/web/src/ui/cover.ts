@@ -13,33 +13,45 @@
 const COVER_W = 480;
 const COVER_H = 720;
 
-/** The BMP's header: file header and a 40-byte info header. */
+/** The quality of the copy the console keeps of a cover, as the native clients cache one. */
+const KEPT_QUALITY = 0.85;
+
+/** The BMP's header: file header and a 40-byte info header, or the 108-byte one that names an
+ *  alpha channel. */
 const HEAD = 54;
+const HEAD_ALPHA = 122;
 
 /** `rgba` as a plain bottom-up 32-bit BMP, the form every Skia reads with its standard codec.
- *  The fourth byte is unused there, so a cover's alpha is dropped: covers are opaque. */
-export function bmp(width: number, height: number, rgba: Uint8ClampedArray): Uint8Array {
+ *  The fourth byte is unused there, so a cover's alpha is dropped: covers are opaque. With
+ *  `alpha` the header names that byte as the alpha channel, and it is kept. */
+export function bmp(width: number, height: number, rgba: Uint8ClampedArray, alpha = false): Uint8Array {
+  const head = alpha ? HEAD_ALPHA : HEAD;
   const row = width * 4;
-  const out = new Uint8Array(HEAD + row * height);
+  const out = new Uint8Array(head + row * height);
   const v = new DataView(out.buffer);
   out[0] = 0x42;
   out[1] = 0x4d;
   v.setUint32(2, out.length, true);
-  v.setUint32(10, HEAD, true);
-  v.setUint32(14, 40, true);
+  v.setUint32(10, head, true);
+  v.setUint32(14, head - 14, true);
   v.setInt32(18, width, true);
   v.setInt32(22, height, true);
   v.setUint16(26, 1, true);
   v.setUint16(28, 32, true);
   v.setUint32(34, row * height, true);
+  if (alpha) {
+    // BI_BITFIELDS, and where red, green, blue and alpha lie in each pixel.
+    v.setUint32(30, 3, true);
+    [0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000].forEach((mask, i) => v.setUint32(54 + i * 4, mask, true));
+  }
   for (let y = 0; y < height; y++) {
     const src = y * row;
-    const dst = HEAD + (height - 1 - y) * row;
+    const dst = head + (height - 1 - y) * row;
     for (let x = 0; x < row; x += 4) {
       out[dst + x] = rgba[src + x + 2]!;
       out[dst + x + 1] = rgba[src + x + 1]!;
       out[dst + x + 2] = rgba[src + x]!;
-      out[dst + x + 3] = 255;
+      out[dst + x + 3] = alpha ? rgba[src + x + 3]! : 255;
     }
   }
   return out;
@@ -55,15 +67,20 @@ export function fit(w: number, h: number): [number, number] {
  *  garbage a 2 GB set collects too late. */
 let scratch: OffscreenCanvasRenderingContext2D | null = null;
 
+/** A cover as the console takes it: what it draws, and the small copy it keeps to draw it again. */
+export interface Cover {
+  bitmap: Uint8Array;
+  kept: Uint8Array;
+}
+
 /**
- * `blob` decoded and sized by the browser, as a BMP; `null` where the browser cannot, and the
- * caller hands over the encoded bytes as before.
+ * `blob` decoded and sized by the browser, as a BMP and a JPEG of it. Where the browser cannot,
+ * both are the encoded bytes, and the console decodes them.
  *
  * Decoded straight to [`COVER_W`] wide, so a full-size cover never exists in memory — a decoder
  * scales as it goes. Only the rare picture taller than 2:3 takes a second, smaller pass.
  */
-export async function coverBytes(blob: Blob): Promise<Uint8Array | null> {
-  if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function") return null;
+export async function cover(blob: Blob): Promise<Cover> {
   try {
     let bitmap = await createImageBitmap(blob, { resizeWidth: COVER_W, resizeQuality: "high" });
     if (bitmap.height > COVER_H) {
@@ -74,13 +91,50 @@ export async function coverBytes(blob: Blob): Promise<Uint8Array | null> {
     }
     const { width: w, height: h } = bitmap;
     scratch ??= new OffscreenCanvas(COVER_W, COVER_H).getContext("2d", { willReadFrequently: true });
-    if (!scratch) return null;
+    if (!scratch) throw new Error("no 2D canvas");
+    // The JPEG is of the whole canvas. A new size also empties it, as the clear does.
+    if (scratch.canvas.width !== w) scratch.canvas.width = w;
+    if (scratch.canvas.height !== h) scratch.canvas.height = h;
     // The scratch still holds the last cover, which a transparent one would show through.
     scratch.clearRect(0, 0, w, h);
     scratch.drawImage(bitmap, 0, 0);
     bitmap.close();
-    return bmp(w, h, scratch.getImageData(0, 0, w, h).data);
+    const bitmapBytes = bmp(w, h, scratch.getImageData(0, 0, w, h).data);
+    // It copies the canvas before it returns, so the next cover can draw meanwhile.
+    const jpeg = await scratch.canvas.convertToBlob({ type: "image/jpeg", quality: KEPT_QUALITY });
+    return { bitmap: bitmapBytes, kept: new Uint8Array(await jpeg.arrayBuffer()) };
   } catch {
-    return null;
+    const encoded = new Uint8Array(await blob.arrayBuffer());
+    return { bitmap: encoded, kept: encoded };
+  }
+}
+
+/** The size a picture of `w`×`h` is handed over at for a page of `pw`×`ph`: it still fills the
+ *  page, and is never larger than it is. */
+export function fill(w: number, h: number, pw: number, ph: number): [number, number] {
+  const s = Math.min(1, Math.max(pw / Math.max(w, 1), ph / Math.max(h, 1)));
+  return [Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))];
+}
+
+/**
+ * A wide picture or a logo, decoded by the browser for a page of `pw`×`ph` px, as a BMP that keeps
+ * its alpha. Where the browser cannot, the encoded bytes.
+ */
+export async function pictureBytes(blob: Blob, pw: number, ph: number): Promise<Uint8Array> {
+  try {
+    let bitmap = await createImageBitmap(blob);
+    const [w, h] = fill(bitmap.width, bitmap.height, pw, ph);
+    if (w < bitmap.width) {
+      const smaller = await createImageBitmap(bitmap, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" });
+      bitmap.close();
+      bitmap = smaller;
+    }
+    const canvas = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true });
+    if (!canvas) throw new Error("no 2D canvas");
+    canvas.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return bmp(w, h, canvas.getImageData(0, 0, w, h).data, true);
+  } catch {
+    return new Uint8Array(await blob.arrayBuffer());
   }
 }

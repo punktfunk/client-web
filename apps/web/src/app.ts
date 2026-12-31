@@ -964,21 +964,21 @@ class App {
     for (const entry of this.entries) this.readArt(host, w.origin, entry);
   }
 
-  /** Read `entry`'s cover for the shelf of `origin`, unless it is there or on its way. A cover
-   *  that arrives for another shelf, or twice, is released. */
+  /** Read `entry`'s cover for the shelf of `origin`, unless it is there or on its way: its
+   *  portrait, else its header, else its hero. A cover that arrives for another shelf, or twice, is
+   *  released. One the host does not have is kept as an empty address, and the title's name shows. */
   private readArt(host: Host, origin: string, entry: LibraryEntry): void {
-    const art = entry.art?.portrait ?? entry.art?.header;
+    const art = entry.art?.portrait ?? entry.art?.header ?? entry.art?.hero;
     if (!art || this.art.has(entry.id) || this.artReading.has(entry.id)) return;
     this.artReading.add(entry.id);
     void host
       .art(art)
       .then((url) => {
-        if (!url) return;
         if (this.libraryFor !== origin || this.art.has(entry.id)) {
-          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+          if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
           return;
         }
-        this.art.set(entry.id, url);
+        this.art.set(entry.id, url ?? "");
         this.redrawLibrary();
       })
       // A cover that cannot load leaves its tile's placeholder.

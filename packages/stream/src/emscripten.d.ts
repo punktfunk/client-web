@@ -57,7 +57,10 @@ export interface PunktfunkModule {
    *  frame cap. `0` restores. */
   _pf_console_leave_out(what: number): void;
   _pf_console_push(kind: number, ptr: number, len: number): void;
-  _pf_console_art(idPtr: number, idLen: number, bytesPtr: number, len: number): void;
+  /** The last `kept` of the `len` bytes are the cover's small copy, the rest its bitmap. */
+  _pf_console_art(idPtr: number, idLen: number, bytesPtr: number, len: number, kept: number): void;
+  /** The answer to one of the `pictures` asks: `len` 0 where the title has none. */
+  _pf_console_picture(idPtr: number, idLen: number, kindPtr: number, kindLen: number, bytesPtr: number, len: number): void;
   _pf_console_avatar(urlPtr: number, urlLen: number, bytesPtr: number, len: number): void;
   /** One face for chars the console reported missing: TrueType, OpenType or WOFF. */
   _pf_console_font(bytesPtr: number, len: number): void;

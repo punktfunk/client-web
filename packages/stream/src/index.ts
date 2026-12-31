@@ -67,6 +67,7 @@ export {
   type ConsoleHostRow,
   type ConsoleReq,
   NO_REQ,
+  type PictureKind,
   reqOf,
 } from "./console-bridge.ts";
 export { bootstrap, bootstrapUrl, hosts, originOf, reach, reachTarget, type Bootstrap, type KnownHost, type Plane, type Reach } from "./pf-connect.ts";
