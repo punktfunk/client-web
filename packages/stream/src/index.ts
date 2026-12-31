@@ -67,6 +67,7 @@ export {
   type ConsoleHostRow,
   type ConsoleReq,
   NO_REQ,
+  type PictureAsk,
   type PictureKind,
   reqOf,
 } from "./console-bridge.ts";

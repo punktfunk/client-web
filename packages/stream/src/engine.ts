@@ -1177,6 +1177,9 @@ export class Engine {
         this.mod._free(p);
       }
     },
+    /** The scale the console draws covers at, which sizes the ones it is handed; 0 until a shelf
+     *  has drawn. */
+    artScale: (): number => this.mod._pf_console_art_scale(),
     /** The answer to one of the `pictures` the console asked for; `null` where the title has none. */
     picture: (id: string, kind: PictureKind, bytes: Uint8Array | null): void => {
       const len = bytes?.length ?? 0;

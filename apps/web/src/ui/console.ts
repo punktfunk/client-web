@@ -33,7 +33,7 @@ import {
   packaged,
   padKind,
   pageLog,
-  type PictureKind,
+  type PictureAsk,
   remoteKey,
   type ProfilePick,
   reqOf,
@@ -164,6 +164,10 @@ export class ConsoleUi implements Ui {
   /** The covers asked for on this shelf, a failed one included. A new shelf or a re-asked
    *  library clears it. */
   private artSent = new Set<string>();
+  /** The largest scale the console has drawn covers at, which they are read for: 0, and none is
+   *  read, until a shelf has drawn. When the canvas was last given a size, ms. */
+  private coverScale = 0;
+  private sizedAt = 0;
   /** A step the console asked for that waits on the engine: a PIN for a pairing it must dial
    *  first, a request for access, a title to start once the host is ready. */
   private pendingPin: { origin: string; pin: string } | null = null;
@@ -358,6 +362,7 @@ export class ConsoleUi implements Ui {
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
+      this.sizedAt = performance.now();
     }
     if (!this.started) {
       // Deferred to the first frame: the canvas is sized by then, and a console started against
@@ -400,6 +405,14 @@ export class ConsoleUi implements Ui {
       if (shelf !== this.shelf) continue;
       this.artAt = before;
       this.engine.console.art(id, bitmap, kept);
+    }
+    // Covers drawn larger than they were read for are read again, once a drag of the window rests.
+    const scale = this.engine.console.artScale();
+    if (scale > this.coverScale && (this.coverScale === 0 || before - this.sizedAt > 500)) {
+      const again = this.coverScale > 0;
+      this.coverScale = scale;
+      if (again) this.artSent.clear();
+      if (again && this.screen?.kind === "library") this.readCovers(this.screen);
     }
     // Room again for the next decodes.
     if (this.toDecode.length > 0) this.decodeNext();
@@ -818,12 +831,19 @@ export class ConsoleUi implements Ui {
       }
       this.refreshRunning(origin);
     }
+    this.readCovers(s);
+  }
+
+  /** Read the covers of `s` that the console was not handed on this shelf. */
+  private readCovers(s: Extract<Screen, { kind: "library" }>): void {
+    const origin = this.shelf;
+    if (origin === null || s.origin !== origin) return;
     for (const [id, url] of s.art) {
       if (this.artSent.has(id)) continue;
       this.artSent.add(id);
       this.toDecode.push(async () => {
         try {
-          const read = url ? await cover(await (await fetch(url)).blob()) : NO_COVER;
+          const read = url ? await cover(await (await fetch(url)).blob(), this.coverScale) : NO_COVER;
           if (this.shelf === origin) this.covers.push([origin, id, read]);
         } catch {
           // A cover that fails stays asked for: a redraw is not a retry, a new shelf is.
@@ -834,13 +854,15 @@ export class ConsoleUi implements Ui {
     this.decodeNext();
   }
 
-  /** Run the waiting cover decodes, [`COVERS_DECODING`] at once, and none while the console
-   *  is behind on taking them: a decode is faster than a slow frame, and a library's worth of
-   *  bitmaps waiting in the heap is what put a 2 GB set into seconds-long pauses. */
+  /** Run the waiting decodes, [`COVERS_DECODING`] at once, and none before the console has said how
+   *  large it draws a cover, or while it is behind on taking them: a decode is faster than a slow
+   *  frame, and a library's worth of bitmaps waiting in the heap is what put a 2 GB set into
+   *  seconds-long pauses. */
   private decodeNext(): void {
     while (
       this.decoding < COVERS_DECODING &&
       this.toDecode.length > 0 &&
+      this.coverScale > 0 &&
       this.covers.length + this.decoding < COVERS_PER_FRAME * 3
     ) {
       const job = this.toDecode.shift()!;
@@ -1182,7 +1204,7 @@ export class ConsoleUi implements Ui {
       this.toDecode.push(async () => {
         try {
           const blob = await readPicture(host, art);
-          const read = blob ? await cover(blob) : NO_COVER;
+          const read = blob ? await cover(blob, this.coverScale) : NO_COVER;
           if (this.shelf === origin) this.covers.push([origin, e.id, read]);
         } catch {
           this.artSent.delete(e.id);
@@ -1196,13 +1218,13 @@ export class ConsoleUi implements Ui {
    *  player looks at the title they are of. Each ask is answered, with `null` where the title names
    *  no such picture or it does not load, and nothing is kept: the console asks again when it wants
    *  one again. A shelf that is no longer shown gets no answer, since its asks went with it. */
-  private readPictures(asks: ReadonlyArray<{ id: string; kind: PictureKind }>): void {
+  private readPictures(asks: readonly PictureAsk[]): void {
     const api = this.hostApi;
-    const jobs = asks.map(({ id, kind }) => async () => {
+    const jobs = asks.map(({ id, kind, size }) => async () => {
       const entry = this.entriesSent.find((e) => e.id === id) ?? this.hiddenRows.get(id);
       const url = entry?.art?.[kind];
       const blob = api && url ? await readPicture(api.host, url).catch(() => null) : null;
-      const bytes = blob && (await pictureBytes(blob, this.canvas.width, this.canvas.height));
+      const bytes = blob && (await pictureBytes(blob, size, kind === "logo"));
       if (this.hostApi === api) this.engine.console.picture(id, kind, bytes);
     });
     this.toDecode.unshift(...jobs);

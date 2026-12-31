@@ -2,16 +2,22 @@
 //
 // The console decodes the covers it is handed in wasm, on the render thread: on a Samsung set
 // that was 100 to 300 ms a cover, three covers a frame, for as long as a library took to fill.
-// So the browser decodes and scales each cover instead — `createImageBitmap`, which decodes off
-// the main thread and scales as it goes — and hands the console an uncompressed bitmap at the
-// size it would have cached. The console's decode is then a copy. On the main thread, by
-// measurement: moved into a Web Worker, the same page died during every library fill on a
-// Samsung set, and nothing in the page's own heap said why.
+// So the browser decodes and scales each picture instead — `createImageBitmap`, which decodes off
+// the main thread — and hands the console an uncompressed bitmap at the size it draws. The
+// console's decode is then a copy. Chromium scales on the main thread whichever way it is asked,
+// in native code. All of it stays there, by measurement: moved into a Web Worker, the same page
+// died during every library fill on a Samsung set, and nothing in the page's own heap said why.
 
-/** The longest sides a cover is handed over at: two grid cells at the scale a 1080p surface
- *  gives, which is the size the console keeps. Never enlarged. */
-const COVER_W = 480;
-const COVER_H = 720;
+import type { PictureAsk } from "@punktfunk/stream";
+
+/** The longest sides a cover is handed over at, for a console that draws at `scale`: the size it
+ *  keeps one at (`ART_CACHE_W` by `ART_CACHE_H` in the kit's `art.rs`), in whole px of its 2:3. A
+ *  px more, and it scales the cover once more. No more than a store's 600 by 900, which the browser
+ *  would enlarge. */
+export function coverRoom(scale: number): [number, number] {
+  const n = Math.floor(150 * Math.min(scale, 2));
+  return [2 * n, 3 * n];
+}
 
 /** The quality of the copy the console keeps of a cover, as the native clients cache one. */
 const KEPT_QUALITY = 0.85;
@@ -57,14 +63,14 @@ export function bmp(width: number, height: number, rgba: Uint8ClampedArray, alph
   return out;
 }
 
-/** The size `w`×`h` is handed over at: within [`COVER_W`]×[`COVER_H`], never larger. */
-export function fit(w: number, h: number): [number, number] {
-  const s = Math.min(1, COVER_W / Math.max(w, 1), COVER_H / Math.max(h, 1));
+/** The size `w`×`h` is handed over at: within `room`, never larger. */
+export function fit(w: number, h: number, room: readonly [number, number]): [number, number] {
+  const s = Math.min(1, room[0] / Math.max(w, 1), room[1] / Math.max(h, 1));
   return [Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))];
 }
 
-/** One canvas for every cover, sized to the largest: a canvas and its buffers a cover is
- *  garbage a 2 GB set collects too late. */
+/** One canvas for every cover: a canvas and its buffers a cover is garbage a 2 GB set collects
+ *  too late. */
 let scratch: OffscreenCanvasRenderingContext2D | null = null;
 
 /** A cover as the console takes it: what it draws, and the small copy it keeps to draw it again. */
@@ -74,23 +80,24 @@ export interface Cover {
 }
 
 /**
- * `blob` decoded and sized by the browser, as a BMP and a JPEG of it. Where the browser cannot,
- * both are the encoded bytes, and the console decodes them.
+ * `blob` decoded and sized by the browser for a console that draws at `scale`, as a BMP and a JPEG
+ * of it. Where the browser cannot, both are the encoded bytes, and the console decodes them.
  *
- * Decoded straight to [`COVER_W`] wide, so a full-size cover never exists in memory — a decoder
- * scales as it goes. Only the rare picture taller than 2:3 takes a second, smaller pass.
+ * Asked for at its width, so a full-size cover never reaches the page. Only the rare picture taller
+ * than 2:3 takes a second, smaller pass.
  */
-export async function cover(blob: Blob): Promise<Cover> {
+export async function cover(blob: Blob, scale = 1.6): Promise<Cover> {
   try {
-    let bitmap = await createImageBitmap(blob, { resizeWidth: COVER_W, resizeQuality: "high" });
-    if (bitmap.height > COVER_H) {
-      const [w, h] = fit(bitmap.width, bitmap.height);
+    const room = coverRoom(scale);
+    let bitmap = await createImageBitmap(blob, { resizeWidth: room[0], resizeQuality: "high" });
+    if (bitmap.height > room[1]) {
+      const [w, h] = fit(bitmap.width, bitmap.height, room);
       const smaller = await createImageBitmap(bitmap, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" });
       bitmap.close();
       bitmap = smaller;
     }
     const { width: w, height: h } = bitmap;
-    scratch ??= new OffscreenCanvas(COVER_W, COVER_H).getContext("2d", { willReadFrequently: true });
+    scratch ??= new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true });
     if (!scratch) throw new Error("no 2D canvas");
     // The JPEG is of the whole canvas. A new size also empties it, as the clear does.
     if (scratch.canvas.width !== w) scratch.canvas.width = w;
@@ -109,31 +116,33 @@ export async function cover(blob: Blob): Promise<Cover> {
   }
 }
 
-/** The size a picture of `w`×`h` is handed over at for a page of `pw`×`ph`: it still fills the
- *  page, and is never larger than it is. */
-export function fill(w: number, h: number, pw: number, ph: number): [number, number] {
-  const s = Math.min(1, Math.max(pw / Math.max(w, 1), ph / Math.max(h, 1)));
-  return [Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))];
+/** How a picture of `w`×`h` is handed over for `room`: scaled to `scaled`, never larger than it is,
+ *  and cut to `kept` about its middle. In whole px: of a picture that has them the console takes a
+ *  copy, and any other it filters again. */
+export function place(w: number, h: number, room: PictureAsk["size"], whole: boolean): { scaled: [number, number]; kept: [number, number] } {
+  const [x, y] = [room[0] / Math.max(w, 1), room[1] / Math.max(h, 1)];
+  const s = whole ? Math.min(x, y) : Math.max(x, y);
+  const px = (v: number): number => Math.max(1, Math.round(v * Math.min(1, s)));
+  // The last term is for a sum that comes out a hair under the whole px it stands for.
+  const keep = (v: number): number => Math.max(1, Math.floor(v / Math.max(1, s) + 1e-3));
+  const scaled: [number, number] = [px(w), px(h)];
+  return { scaled, kept: [Math.min(scaled[0], keep(room[2])), Math.min(scaled[1], keep(room[3]))] };
 }
 
 /**
- * A wide picture or a logo, decoded by the browser for a page of `pw`×`ph` px, as a BMP that keeps
- * its alpha. Where the browser cannot, the encoded bytes.
+ * A wide picture or a logo (`whole`), decoded and sized by the browser for `room`, as a BMP that
+ * keeps its alpha. Where the browser cannot, the encoded bytes.
  */
-export async function pictureBytes(blob: Blob, pw: number, ph: number): Promise<Uint8Array> {
+export async function pictureBytes(blob: Blob, room: PictureAsk["size"], whole: boolean): Promise<Uint8Array> {
   try {
-    let bitmap = await createImageBitmap(blob);
-    const [w, h] = fill(bitmap.width, bitmap.height, pw, ph);
-    if (w < bitmap.width) {
-      const smaller = await createImageBitmap(bitmap, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" });
-      bitmap.close();
-      bitmap = smaller;
-    }
-    const canvas = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true });
+    const bitmap = await createImageBitmap(blob);
+    const { scaled, kept } = place(bitmap.width, bitmap.height, room, whole);
+    const canvas = new OffscreenCanvas(...kept).getContext("2d", { willReadFrequently: true });
     if (!canvas) throw new Error("no 2D canvas");
-    canvas.drawImage(bitmap, 0, 0);
+    canvas.imageSmoothingQuality = "high";
+    canvas.drawImage(bitmap, -Math.floor((scaled[0] - kept[0]) / 2), -Math.floor((scaled[1] - kept[1]) / 2), ...scaled);
     bitmap.close();
-    return bmp(w, h, canvas.getImageData(0, 0, w, h).data, true);
+    return bmp(...kept, canvas.getImageData(0, 0, ...kept).data, true);
   } catch {
     return new Uint8Array(await blob.arrayBuffer());
   }

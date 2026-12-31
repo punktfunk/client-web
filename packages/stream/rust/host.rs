@@ -17,7 +17,7 @@ use pf_client_core::haptics::Feel;
 use pf_client_core::library::ArtKind;
 use pf_client_core::menu_nav::{MenuNav, MenuSample};
 use pf_console_ui::bridge::{
-    apply_push, phase_code, CreateOptions, Event, Pads, Published, Push, Routed,
+    apply_push, phase_code, push_picture, CreateOptions, Event, Pads, Published, Push, Routed,
 };
 use pf_console_ui::os_theme::set_os_reduce_motion;
 use pf_console_ui::{
@@ -419,15 +419,18 @@ pub unsafe extern "C" fn pf_console_picture(
     let (Some(id), Some(kind)) = (unsafe { (utf8(id, id_len), utf8(kind, kind_len)) }) else {
         return;
     };
-    let kinds = [ArtKind::Wide, ArtKind::Header, ArtKind::Logo];
-    let Some(kind) = (kinds.into_iter()).find(|k| picture_field(*k) == Some(kind)) else {
-        return;
-    };
     // SAFETY: the caller guarantees `len` readable bytes at `bytes`.
-    let picture = unsafe { image(bytes, len) };
+    let picture = unsafe { image(bytes, len) }.unwrap_or_default();
     with_app((), |app| {
-        app.handles.library.push_picture(id, kind, picture);
+        push_picture(&app.handles.library, id, kind, picture);
     });
+}
+
+/// The scale the console draws covers at, which sizes the ones it is handed: 0 until a shelf has
+/// drawn.
+#[unsafe(no_mangle)]
+pub extern "C" fn pf_console_art_scale() -> f64 {
+    with_app(0.0, |app| app.handles.library.art_scale().unwrap_or(0.0))
 }
 
 /// The art field a page's ask of `kind` is served by. A cover comes unasked.
@@ -568,8 +571,8 @@ impl App {
     }
 
     /// What the shell raised since the last call, as the JSON `pf_console_event` carries: its
-    /// events, its commands, `{"pictures": [{"id", "kind"}]}` for the wide pictures and logos its
-    /// pages wait for, the most wanted first, and `{"missing": "…"}` for the chars no face drew.
+    /// events, its commands, `{"pictures": [{"id", "kind", "size"}]}` for the wide pictures and logos
+    /// its pages wait for, the most wanted first, and `{"missing": "…"}` for the chars no face drew.
     fn drain(&mut self) -> Vec<String> {
         let mut out: Vec<String> = self
             .feels
@@ -586,10 +589,13 @@ impl App {
                 Err(e) => println!("punktfunk-web: console command not sent: {e}"),
             }
         }
-        let asks = self.handles.library.take_picture_asks().into_iter();
-        let asks: Vec<_> = asks
+        let library = &self.handles.library;
+        // The answer counts as made for this size: a place that is larger by then asks again.
+        let asks: Vec<_> = (library.take_picture_asks().into_iter())
             .filter_map(|(id, kind)| {
-                Some(serde_json::json!({ "id": id, "kind": picture_field(kind)? }))
+                let [fills, keeps] = library.picture_size(&id, kind)?;
+                let size = [fills.0, fills.1, keeps.0, keeps.1];
+                Some(serde_json::json!({ "id": id, "kind": picture_field(kind)?, "size": size }))
             })
             .collect();
         if !asks.is_empty() {
