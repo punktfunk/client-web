@@ -24,7 +24,7 @@ import { type Action, type Device, resolve, Shortcuts } from "./shortcuts.ts";
 import { AudioPipe, type AudioSnapshot, opusHead, playableChannels } from "./audio.ts";
 import { MicPipe, type MicState } from "./mic.ts";
 import { STATS_TIERS, type StatsTier } from "./settings.ts";
-import type { ConsoleEvent } from "./console-bridge.ts";
+import type { ConsoleEvent, PictureKind } from "./console-bridge.ts";
 import { HostCursor } from "./cursor.ts";
 import type { HostTarget } from "./pf-connect.ts";
 import { type DeviceBattery, deviceBattery, deviceName, tizen } from "./platform.ts";
@@ -1145,8 +1145,10 @@ export class Engine {
     text: (text: string): void => withStr(this.mod, [text], (p, n) => this.mod._pf_console_text(p, n)),
     /** A pointer event in canvas pixels; see `pf_console_pointer` for the kinds. */
     pointer: (kind: number, x: number, y: number, dy = 0): boolean => this.mod._pf_console_pointer(kind, x, y, dy) === 1,
-    /** Every pad merged into one sample, once a frame: buttons as bits, the left stick +y down. */
-    pad: (buttons: number, lx: number, ly: number): void => this.mod._pf_console_pad(buttons, lx, ly),
+    /** Every pad merged into one sample, once a frame: buttons as bits, the left stick +y down, the
+     *  triggers from 0 to 32767. */
+    pad: (buttons: number, lx: number, ly: number, lt: number, rt: number): void =>
+      this.mod._pf_console_pad(buttons, lx, ly, lt, rt),
     /** Where the session the console asked for stands: 0 connecting, 1 streaming, 2 failed,
      *  3 ended, 4 reconnecting. */
     phase: (phase: number, message = ""): void =>
@@ -1162,12 +1164,29 @@ export class Engine {
     /** One model update; `kind` is a `CONSOLE_PUSH` value. */
     push: (kind: number, value: unknown): void =>
       withStr(this.mod, [JSON.stringify(value ?? null)], (p, n) => this.mod._pf_console_push(kind, p, n)),
-    /** One title's cover, encoded. */
-    art: (id: string, bytes: Uint8Array): void => {
-      const p = this.mod._malloc(bytes.length);
+    /** One title's cover: `bitmap` is drawn, and `kept`, encoded, stays in the console's memory for
+     *  when it draws the cover again. Both empty for one that did not load: its name stands there. */
+    art: (id: string, bitmap: Uint8Array, kept: Uint8Array): void => {
+      const len = bitmap.length + kept.length;
+      const p = this.mod._malloc(len);
       try {
-        this.mod.HEAPU8.set(bytes, p);
-        withStr(this.mod, [id], (ip, il) => this.mod._pf_console_art(ip, il, p, bytes.length));
+        this.mod.HEAPU8.set(bitmap, p);
+        this.mod.HEAPU8.set(kept, p + bitmap.length);
+        withStr(this.mod, [id], (ip, il) => this.mod._pf_console_art(ip, il, p, len, kept.length));
+      } finally {
+        this.mod._free(p);
+      }
+    },
+    /** The scale the console draws covers at, which sizes the ones it is handed; 0 until a shelf
+     *  has drawn. */
+    artScale: (): number => this.mod._pf_console_art_scale(),
+    /** The answer to one of the `pictures` the console asked for; `null` where the title has none. */
+    picture: (id: string, kind: PictureKind, bytes: Uint8Array | null): void => {
+      const len = bytes?.length ?? 0;
+      const p = this.mod._malloc(len);
+      try {
+        if (bytes) this.mod.HEAPU8.set(bytes, p);
+        withStr(this.mod, [id, kind], (ip, il, kp, kl) => this.mod._pf_console_picture(ip, il, kp, kl, p, len));
       } finally {
         this.mod._free(p);
       }

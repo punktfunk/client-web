@@ -115,6 +115,8 @@ jobs:
       # a Latin one fetches none.
       - run: npx playwright install --with-deps chromium
       - run: npm run cjk-e2e -w punktfunk-web
+      # The same with a made-up library: a title's wide picture and logo reach the console.
+      - run: npm run pictures-e2e -w punktfunk-web
       - uses: actions/upload-artifact@v7
         with:
           name: punktfunk-stream

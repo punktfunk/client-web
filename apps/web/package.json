@@ -19,7 +19,8 @@
     "prebuild-storybook": "npm run l10n",
     "build-storybook": "storybook build",
     "screenshots": "node tools/screenshots.mjs",
-    "cjk-e2e": "node tools/cjk-e2e.mjs"
+    "cjk-e2e": "node tools/cjk-e2e.mjs",
+    "pictures-e2e": "node tools/pictures-e2e.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

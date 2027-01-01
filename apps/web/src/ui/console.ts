@@ -33,6 +33,7 @@ import {
   packaged,
   padKind,
   pageLog,
+  type PictureAsk,
   remoteKey,
   type ProfilePick,
   reqOf,
@@ -47,8 +48,9 @@ import { getLocale } from "../paraglide/runtime.js";
 import { CjkFonts, familyFor } from "./cjk-font.ts";
 import { FrameMeter, type Row, type Step, Sweep, table } from "./console-cost.ts";
 import { hostRow, originFor } from "./console-hosts.ts";
+import { padSample } from "./console-pad.ts";
 import { pageSettings, startMode } from "./console-settings.ts";
-import { coverBytes } from "./cover.ts";
+import { type Cover, cover, pictureBytes } from "./cover.ts";
 import type { Actions, HostCard, Screen, Ui } from "./types.ts";
 
 /** Index into the console's key table (`KEYS` in `rust/host.rs`). Anything absent stays the
@@ -131,10 +133,8 @@ const WAKE_TIMEOUT_S = 60;
  *  decodes at once. */
 const COVERS_PER_FRAME = 3;
 const COVERS_DECODING = 4;
-
-/** A standard-mapping pad's buttons, in the order `pf_console_pad` reads its bits: A, B, X, Y,
- *  L1, R1, then the D-pad's up, down, left, right. */
-const PAD_BITS = [0, 1, 2, 3, 4, 5, 12, 13, 14, 15];
+/** A cover that did not load: the console draws the title's name in its place. */
+const NO_COVER: Cover = { bitmap: new Uint8Array(), kept: new Uint8Array() };
 
 export class ConsoleUi implements Ui {
   private actions: Actions | null = null;
@@ -164,6 +164,10 @@ export class ConsoleUi implements Ui {
   /** The covers asked for on this shelf, a failed one included. A new shelf or a re-asked
    *  library clears it. */
   private artSent = new Set<string>();
+  /** The largest scale the console has drawn covers at, which they are read for: 0, and none is
+   *  read, until a shelf has drawn. When the canvas was last given a size, ms. */
+  private coverScale = 0;
+  private sizedAt = 0;
   /** A step the console asked for that waits on the engine: a PIN for a pairing it must dial
    *  first, a request for access, a title to start once the host is ready. */
   private pendingPin: { origin: string; pin: string } | null = null;
@@ -181,7 +185,7 @@ export class ConsoleUi implements Ui {
   private profilesAsk: { origin: string; fp: string; at: number } | null = null;
   /** A session the console dialled, so a failure or an end is reported back to it. */
   private dialled = false;
-  /** A shelf the console asked for whose host is still being reached: a failure lands on it. */
+  /** A shelf the console asked for that has not come yet: a failure lands on it. */
   private fetching: string | null = null;
   /** The management API of the host whose shelf the console shows: its launch hold asks it what
    *  is running. */
@@ -222,7 +226,7 @@ export class ConsoleUi implements Ui {
   private settledAt = -1;
   /** Covers the browser has decoded, waiting to go over a few a frame, with the shelf each is
    *  for; and the decodes still to run, a few at once. */
-  private readonly covers: Array<[string, string, Uint8Array]> = [];
+  private readonly covers: Array<[string, string, Cover]> = [];
   private readonly toDecode: Array<() => Promise<void>> = [];
   private decoding = 0;
   /** The main thread's long tasks that were not a console frame, in ms since the last frame
@@ -358,6 +362,7 @@ export class ConsoleUi implements Ui {
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
+      this.sizedAt = performance.now();
     }
     if (!this.started) {
       // Deferred to the first frame: the canvas is sized by then, and a console started against
@@ -396,10 +401,18 @@ export class ConsoleUi implements Ui {
     // Timed with the frame: the copy into wasm is this page's own cost of a cover.
     const before = performance.now();
     for (let n = 0; n < COVERS_PER_FRAME && this.covers.length > 0; n++) {
-      const [shelf, id, bytes] = this.covers.shift()!;
+      const [shelf, id, { bitmap, kept }] = this.covers.shift()!;
       if (shelf !== this.shelf) continue;
       this.artAt = before;
-      this.engine.console.art(id, bytes);
+      this.engine.console.art(id, bitmap, kept);
+    }
+    // Covers drawn larger than they were read for are read again, once a drag of the window rests.
+    const scale = this.engine.console.artScale();
+    if (scale > this.coverScale && (this.coverScale === 0 || before - this.sizedAt > 500)) {
+      const again = this.coverScale > 0;
+      this.coverScale = scale;
+      if (again) this.artSent.clear();
+      if (again && this.screen?.kind === "library") this.readCovers(this.screen);
     }
     // Room again for the next decodes.
     if (this.toDecode.length > 0) this.decodeNext();
@@ -638,35 +651,14 @@ export class ConsoleUi implements Ui {
     if (this.engine.console.pointer(kind, x, y)) e.preventDefault();
   }
 
-  /** Every standard-mapping pad, merged into one sample: any pad can drive the console. */
+  /** Every pad, merged: any of them can drive the console. */
   private pad(): void {
-    let buttons = 0;
-    let lx = 0;
-    let ly = 0;
-    const ids: string[] = [];
-    let pressed: string | null = null;
-    for (const g of navigator.getGamepads()) {
-      if (!g || g.mapping !== "standard") continue;
-      ids.push(g.id);
-      let own = 0;
-      PAD_BITS.forEach((b, bit) => {
-        if (g.buttons[b]?.pressed) own |= 1 << bit;
-      });
-      if (own) pressed = g.id;
-      buttons |= own;
-      const x = g.axes[0] ?? 0;
-      const y = g.axes[1] ?? 0;
-      if (Math.hypot(x, y) > Math.hypot(lx, ly) / 32767) {
-        lx = Math.round(x * 32767);
-        ly = Math.round(y * 32767);
-      }
-      // A cue plays on the pad that pressed or pushed its stick past half way.
-      if (own || Math.hypot(x, y) > 0.5) this.acted = g.index;
-    }
-    if (buttons || lx || ly) this.inputAt = performance.now();
+    const { buttons, lx, ly, lt, rt, ids, pressed, acted } = padSample(navigator.getGamepads());
+    if (acted !== null) this.acted = acted;
+    if (buttons || lx || ly || lt || rt) this.inputAt = performance.now();
     const kept = this.legendPad !== null && ids.includes(this.legendPad) ? this.legendPad : null;
     this.legend(pressed ?? kept ?? ids[0] ?? null);
-    this.engine.console.pad(buttons, lx, ly);
+    this.engine.console.pad(buttons, lx, ly, lt, rt);
   }
 
   /** Legends in the pad's own family: a Switch pad's B sits where an Xbox pad's A does. */
@@ -795,7 +787,8 @@ export class ConsoleUi implements Ui {
       // Still asking: a shelf only when a launch is waiting on it.
       if (live && this.pendingPlay?.origin !== origin) return;
     }
-    if (this.fetching === origin) this.fetching = null;
+    const asked = this.fetching === origin;
+    if (asked) this.fetching = null;
     if (this.shelf !== origin) {
       this.shelf = origin;
       const now = this.engine.current;
@@ -805,11 +798,15 @@ export class ConsoleUi implements Ui {
       }
       this.gamesSent = "";
       this.artSent.clear();
-      // A pairing that just finished: the console's Pair screen waits for this.
+      // A pairing the console asked for has just finished: its Pair screen waits for this.
       const fp = this.fingerprint(origin);
-      if (fp) this.pushPair({ Paired: { key: fp } });
+      if (fp && this.pairReq !== NO_REQ) {
+        this.pushPair({ Paired: { key: fp } });
+        this.pairReq = NO_REQ;
+      }
       this.pushHosts();
-      c.push(CONSOLE_PUSH.NAVIGATE, { library: this.row(origin) });
+      // A shelf the console asked for comes to where the console stands, on Home or in Games.
+      if (!asked) c.push(CONSOLE_PUSH.NAVIGATE, { library: this.row(origin) });
       c.push(CONSOLE_PUSH.LIBRARY_BEGIN, null);
     }
     const play = this.pendingPlay;
@@ -834,30 +831,38 @@ export class ConsoleUi implements Ui {
       }
       this.refreshRunning(origin);
     }
+    this.readCovers(s);
+  }
+
+  /** Read the covers of `s` that the console was not handed on this shelf. */
+  private readCovers(s: Extract<Screen, { kind: "library" }>): void {
+    const origin = this.shelf;
+    if (origin === null || s.origin !== origin) return;
     for (const [id, url] of s.art) {
       if (this.artSent.has(id)) continue;
       this.artSent.add(id);
       this.toDecode.push(async () => {
         try {
-          const blob = await (await fetch(url)).blob();
-          // Decoded and sized by the browser where it can; the encoded bytes otherwise.
-          const bytes = (await coverBytes(blob)) ?? new Uint8Array(await blob.arrayBuffer());
-          if (this.shelf === origin) this.covers.push([origin, id, bytes]);
+          const read = url ? await cover(await (await fetch(url)).blob(), this.coverScale) : NO_COVER;
+          if (this.shelf === origin) this.covers.push([origin, id, read]);
         } catch {
           // A cover that fails stays asked for: a redraw is not a retry, a new shelf is.
+          if (this.shelf === origin) this.covers.push([origin, id, NO_COVER]);
         }
       });
     }
     this.decodeNext();
   }
 
-  /** Run the waiting cover decodes, [`COVERS_DECODING`] at once, and none while the console
-   *  is behind on taking them: a decode is faster than a slow frame, and a library's worth of
-   *  bitmaps waiting in the heap is what put a 2 GB set into seconds-long pauses. */
+  /** Run the waiting decodes, [`COVERS_DECODING`] at once, and none before the console has said how
+   *  large it draws a cover, or while it is behind on taking them: a decode is faster than a slow
+   *  frame, and a library's worth of bitmaps waiting in the heap is what put a 2 GB set into
+   *  seconds-long pauses. */
   private decodeNext(): void {
     while (
       this.decoding < COVERS_DECODING &&
       this.toDecode.length > 0 &&
+      this.coverScale > 0 &&
       this.covers.length + this.decoding < COVERS_PER_FRAME * 3
     ) {
       const job = this.toDecode.shift()!;
@@ -933,6 +938,7 @@ export class ConsoleUi implements Ui {
       this.live.textContent = e.announce;
       return;
     }
+    if ("pictures" in e) return this.readPictures(e.pictures);
     if ("missing" in e) {
       // The UI language picks the Han shapes, then the browser's list.
       this.fonts ??= new CjkFonts(
@@ -1008,6 +1014,7 @@ export class ConsoleUi implements Ui {
       case "FetchLibrary": {
         if (!origin) return;
         this.libraryReq = reqOf(body);
+        this.fetching = origin;
         const now = this.engine.current;
         if (now.kind === "ready" && now.origin === origin) {
           // Already there: hand the shelf what the app has, read again when the pick moved.
@@ -1017,7 +1024,6 @@ export class ConsoleUi implements Ui {
           if (this.screen?.kind === "library") this.library(this.screen);
           return;
         }
-        this.fetching = origin;
         this.actions?.connect(origin);
         return;
       }
@@ -1097,6 +1103,7 @@ export class ConsoleUi implements Ui {
         // idle rather than back to Pair.
         const req = reqOf(body);
         if (req.host !== this.pairReq.host || req.epoch !== this.pairReq.epoch) return;
+        this.pairReq = NO_REQ;
         if (this.pendingKnock === null && this.engine.current.kind !== "awaiting-approval") return;
         this.pendingKnock = null;
         this.actions?.back();
@@ -1170,7 +1177,7 @@ export class ConsoleUi implements Ui {
       const blob = await (await fetch(shown)).blob();
       URL.revokeObjectURL(shown);
       // The browser reads what the console's own decoders can't.
-      this.engine.console.avatar(url, (await coverBytes(blob)) ?? new Uint8Array(await blob.arrayBuffer()));
+      this.engine.console.avatar(url, (await cover(blob)).bitmap);
     } catch (e) {
       console.warn("punktfunk: profile picture did not load", e);
     }
@@ -1191,22 +1198,36 @@ export class ConsoleUi implements Ui {
     this.hiddenRows = new Map(rows.map((e) => [e.id, e]));
     this.pushHidden(fp, profile, { Listed: rows.map((e) => game(e, undefined)) });
     for (const e of rows) {
-      const art = e.art?.portrait ?? e.art?.header;
+      const art = e.art?.portrait ?? e.art?.header ?? e.art?.hero;
       if (!art || this.artSent.has(e.id)) continue;
       this.artSent.add(e.id);
       this.toDecode.push(async () => {
         try {
-          const url = await host.art(art);
-          if (!url) return;
-          const blob = await (await fetch(url)).blob();
-          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
-          const bytes = (await coverBytes(blob)) ?? new Uint8Array(await blob.arrayBuffer());
-          if (this.shelf === origin) this.covers.push([origin, e.id, bytes]);
+          const blob = await readPicture(host, art);
+          const read = blob ? await cover(blob, this.coverScale) : NO_COVER;
+          if (this.shelf === origin) this.covers.push([origin, e.id, read]);
         } catch {
           this.artSent.delete(e.id);
         }
       });
     }
+    this.decodeNext();
+  }
+
+  /** Read the wide pictures and logos the console's pages wait for, before the covers that wait: a
+   *  player looks at the title they are of. Each ask is answered, with `null` where the title names
+   *  no such picture or it does not load, and nothing is kept: the console asks again when it wants
+   *  one again. A shelf that is no longer shown gets no answer, since its asks went with it. */
+  private readPictures(asks: readonly PictureAsk[]): void {
+    const api = this.hostApi;
+    const jobs = asks.map(({ id, kind, size }) => async () => {
+      const entry = this.entriesSent.find((e) => e.id === id) ?? this.hiddenRows.get(id);
+      const url = entry?.art?.[kind];
+      const blob = api && url ? await readPicture(api.host, url).catch(() => null) : null;
+      const bytes = blob && (await pictureBytes(blob, size, kind === "logo"));
+      if (this.hostApi === api) this.engine.console.picture(id, kind, bytes);
+    });
+    this.toDecode.unshift(...jobs);
     this.decodeNext();
   }
 
@@ -1304,6 +1325,18 @@ function imeField(): HTMLInputElement {
   return input;
 }
 
+/** The picture at `url`, one the host names, whole; `null` where the host has none there. */
+async function readPicture(host: Host, url: string): Promise<Blob | null> {
+  const shown = await host.art(url);
+  if (!shown) return null;
+  try {
+    const res = await fetch(shown);
+    return res.ok ? await res.blob() : null;
+  } finally {
+    if (shown.startsWith("blob:")) URL.revokeObjectURL(shown);
+  }
+}
+
 /** A library entry as the console's shelf draws it. */
 function game(e: LibraryEntry, running: string | undefined): ConsoleGame {
   return {
@@ -1316,6 +1349,12 @@ function game(e: LibraryEntry, running: string | undefined): ConsoleGame {
     developer: e.developer ?? null,
     year: e.release_year ?? null,
     genres: [...(e.genres ?? [])],
+    description: e.description ?? null,
+    players: e.players ?? null,
+    art: e.art ?? {},
+    stats: e.stats ?? null,
+    // The generated client does not name this one.
+    first_seen_unix_ms: (e["first_seen_unix_ms"] as number | undefined) ?? null,
     running: e.title === running,
   };
 }

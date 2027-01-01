@@ -47,7 +47,7 @@ export interface PunktfunkModule {
   _pf_key(key: number, shift: number, repeat: number): number;
   _pf_console_text(ptr: number, len: number): void;
   _pf_console_pointer(kind: number, x: number, y: number, dy: number): number;
-  _pf_console_pad(buttons: number, lx: number, ly: number): void;
+  _pf_console_pad(buttons: number, lx: number, ly: number, lt: number, rt: number): void;
   _pf_console_phase(phase: number, ptr: number, len: number): void;
   /** Move what the console's prompt typed for its last `Launch` into the session, for that
    *  launch's `Hello`. `1` when it typed one. */
@@ -57,7 +57,12 @@ export interface PunktfunkModule {
    *  frame cap. `0` restores. */
   _pf_console_leave_out(what: number): void;
   _pf_console_push(kind: number, ptr: number, len: number): void;
-  _pf_console_art(idPtr: number, idLen: number, bytesPtr: number, len: number): void;
+  /** The last `kept` of the `len` bytes are the cover's small copy, the rest its bitmap. */
+  _pf_console_art(idPtr: number, idLen: number, bytesPtr: number, len: number, kept: number): void;
+  /** 0 until a shelf has drawn. */
+  _pf_console_art_scale(): number;
+  /** The answer to one of the `pictures` asks: `len` 0 where the title has none. */
+  _pf_console_picture(idPtr: number, idLen: number, kindPtr: number, kindLen: number, bytesPtr: number, len: number): void;
   _pf_console_avatar(urlPtr: number, urlLen: number, bytesPtr: number, len: number): void;
   /** One face for chars the console reported missing: TrueType, OpenType or WOFF. */
   _pf_console_font(bytesPtr: number, len: number): void;

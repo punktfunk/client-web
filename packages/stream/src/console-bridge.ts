@@ -92,7 +92,25 @@ export interface ConsoleGame {
   developer?: string | null;
   year?: number | null;
   genres?: string[];
+  description?: string | null;
+  players?: number | null;
+  /** Which pictures the host names: the console asks for a wide one or a logo only by it. */
+  art?: { [kind in PictureKind | "portrait"]?: string | null };
+  stats?: { last_played_unix_ms: number; play_time_ms: number; last_run_ms: number; launch_count: number } | null;
+  first_seen_unix_ms?: number | null;
   running: boolean;
+}
+
+/** The art field that serves a picture the console asks for; a cover goes over unasked. */
+export type PictureKind = "hero" | "header" | "logo";
+
+/** A picture the console asks for, and what its place takes of it, px: the picture fills the first
+ *  two of `size`, or a logo fits in them, and what lies past the last two, about its middle, is cut
+ *  off. The console only copies a picture of that size. */
+export interface PictureAsk {
+  id: string;
+  kind: PictureKind;
+  size: [w: number, h: number, keepsW: number, keepsH: number];
 }
 
 /** `pf_client_core::console::OverlayAction`. */
@@ -153,6 +171,9 @@ export type ConsoleEvent =
   | { editing: boolean }
   | { edit_text: { label: string; text: string; digits: boolean } | null }
   | { announce: string }
+  /** The wide pictures and logos its pages wait for, the most wanted first. Each is asked for once,
+   *  and again when a larger place waits by the time its answer comes. */
+  | { pictures: PictureAsk[] }
   | { settings: Record<string, unknown> }
   /** Chars no face drew since the last report, each once: the page may hand faces back. */
   | { missing: string };

@@ -344,6 +344,7 @@ cd packages/stream && cargo test         # the credential ceremony against the h
 cargo clippy --target wasm32-unknown-emscripten --all-targets -- -D warnings   # the Rust and its tests that only compile for wasm
 ./scripts/pack-gate.sh                   # after a build: the packed library in an empty Vite project
 npm run cjk-e2e -w punktfunk-web         # after a build: a Japanese host name fetches its font slices, a Latin one none
+npm run pictures-e2e -w punktfunk-web    # after a build: a made-up library's wide pictures and logos show on the console
 ```
 
 CI runs all of these plus the real build, and attaches every screen's PNG to the run. `pf-connect.test.ts` checks the attestation verifier
